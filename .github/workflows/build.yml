@@ -1,9 +1,8 @@
 name: Build
 
+# Builds and releases only run when started by hand (Actions tab -> Build ->
+# Run workflow, or: gh workflow run build.yml).
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -86,9 +85,9 @@ jobs:
           path: dist/Sift-Setup-*.exe
           if-no-files-found: error
 
-  # Every build publishes a release. The notes are the commit messages since
-  # the previous release. A pushed v* tag is used as-is; otherwise the tag is
-  # v<version>-build.<run number>, so each build gets its own release.
+  # Every manual build publishes a release. The notes are the commit messages
+  # since the previous release. Run on a v* tag, that tag is used; otherwise
+  # the tag is v<version>-build.<run number>, so each build gets its own release.
   release:
     name: GitHub release
     needs: [windows, linux]
