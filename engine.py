@@ -1,0 +1,603 @@
+"""
+Search engine for Sift.
+
+Pure Python, no third-party dependencies. Designed around a few ideas that
+matter for speed on large source trees:
+
+  * Directory pruning happens during the walk (node_modules, .git, bin, obj...
+    are never descended into), and files are filtered by extension and size
+    using the stat info os.scandir already has, so no extra syscalls.
+  * Files are read as raw bytes and checked with a bytes-level prefilter
+    (`needle in data`, implemented in C) before anything is decoded. The vast
+    majority of files don't contain the query and are rejected here without
+    paying for UTF-8 decoding or line splitting.
+  * For files that do match, the pattern runs once over the whole text and line
+    numbers are computed incrementally from match offsets -- the file is never
+    split into a list of lines.
+  * Files are scanned in batches on a pool of worker *processes* (not threads,
+    which serialize on the GIL), kept warm between searches. The walker runs
+    on its own thread and keeps a bounded number of batches in flight.
+  * The result list is budgeted: once enough lines are on screen, workers only
+    keep the first hit per file and count the rest with a fast path, so a
+    query that hits a million lines doesn't build a million objects.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures as cf
+import multiprocessing
+import os
+import queue
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+
+# --------------------------------------------------------------------------- #
+# File type configuration
+# --------------------------------------------------------------------------- #
+
+DEFAULT_EXTENSIONS = (
+    # C / C++ / C# / .NET
+    "c h cpp cc cxx hpp hh hxx inl ipp cs csx vb fs fsi fsx xaml axaml razor cshtml vbhtml "
+    "csproj vbproj fsproj vcxproj props targets sln slnx resx config settings manifest nuspec "
+    # JVM
+    "java kt kts groovy gradle scala sc clj cljs edn "
+    # Web
+    "js mjs cjs jsx ts mts cts tsx vue svelte astro html htm xhtml css scss sass less styl "
+    "ejs hbs handlebars mustache pug twig liquid "
+    # Scripting
+    "py pyi pyw rb erb php pl pm t lua r jl tcl ps1 psm1 psd1 bat cmd sh bash zsh fish ksh "
+    # Systems / other languages
+    "go rs swift m mm d zig nim v dart ex exs erl hrl hs lhs ml mli elm cr asm s "
+    "hlsl glsl vert frag shader compute cginc usf ush wgsl metal cu cuh "
+    # Data / config / markup
+    "json jsonc json5 yaml yml toml ini cfg conf env properties xml xsd xsl xslt plist "
+    "csv tsv sql graphql gql proto thrift avsc tf tfvars hcl nix bzl bazel cmake mk "
+    "md markdown mdx rst txt text log adoc tex bib org editorconfig gitignore gitattributes "
+    "dockerignore npmrc lock"
+).split()
+
+# Files without a useful extension that are still source.
+DEFAULT_FILENAMES = frozenset({
+    "makefile", "dockerfile", "jenkinsfile", "vagrantfile", "gemfile", "rakefile",
+    "procfile", "cmakelists.txt", "license", "readme", "changelog", "codeowners",
+})
+
+# Never opened, even in "all text files" mode.
+BINARY_EXTENSIONS = set(
+    "exe dll so dylib a lib o obj pdb ilk exp pch ipch idb class jar war ear pyc pyo pyd "
+    "wasm bin dat db sqlite sqlite3 mdb accdb cache nupkg snupkg vsix msi msix appx cab "
+    "zip 7z rar gz tgz bz2 xz zst lz4 tar iso img dmg vhd vhdx "
+    "png jpg jpeg gif bmp ico icns tif tiff webp psd ai svgz heic raw tga dds exr hdr "
+    "mp3 wav ogg flac aac m4a wma mp4 mkv avi mov wmv webm flv "
+    "ttf otf woff woff2 eot pdf doc docx xls xlsx ppt pptx odt ods "
+    "fbx blend uasset umap pak bundle assetbundle resource"
+    .split()
+)
+
+DEFAULT_EXCLUDED_DIRS = (
+    ".git .hg .svn .vs .vscode .idea node_modules bin obj packages __pycache__ "
+    ".mypy_cache .pytest_cache .tox .venv venv env dist build out target .gradle "
+    ".next .nuxt .cache coverage Library Temp Logs"
+).split()
+
+PREFILTER_PROBE = 8192          # bytes inspected for NUL when detecting binaries
+MAX_DISPLAY_LINE = 400          # long lines (minified files) are trimmed around the match
+
+
+# --------------------------------------------------------------------------- #
+# Data types
+# --------------------------------------------------------------------------- #
+
+@dataclass(slots=True)
+class LineHit:
+    line: int                       # 1-based line number
+    column: int                     # 1-based column of the first match on the line
+    text: str                       # line text, possibly trimmed for display
+    spans: list[tuple[int, int]]    # match ranges inside `text`
+
+
+@dataclass(slots=True)
+class FileResult:
+    path: str
+    hits: list[LineHit]
+    match_count: int
+    truncated: bool = False
+
+
+@dataclass(slots=True)
+class SearchOptions:
+    root: str
+    query: str
+    regex: bool = False
+    case_sensitive: bool = False
+    whole_word: bool = False
+    extensions: set[str] | None = None          # None = any non-binary file
+    filenames: frozenset[str] | set[str] | None = None  # exact names to include; None = built-in list
+    excluded_dirs: set[str] = field(default_factory=lambda: {d.lower() for d in DEFAULT_EXCLUDED_DIRS})
+    max_file_size: int = 20 * 1024 * 1024
+    max_hits_per_file: int = 1000               # lines kept per file (all matches are still counted)
+    max_total_hits: int = 50_000                # after this, keep only the first line per file
+    workers: int = 0                            # 0 = auto
+
+
+@dataclass(slots=True)
+class SearchStats:
+    files_scanned: int = 0
+    files_matched: int = 0
+    matches: int = 0
+    bytes_read: int = 0
+    skipped_binary: int = 0
+    errors: int = 0
+    elapsed: float = 0.0
+    cancelled: bool = False
+
+
+class QueryError(ValueError):
+    pass
+
+
+# --------------------------------------------------------------------------- #
+# Matching
+# --------------------------------------------------------------------------- #
+
+def compile_pattern(opts: SearchOptions) -> re.Pattern[str]:
+    if not opts.query:
+        raise QueryError("Empty search")
+    src = opts.query if opts.regex else re.escape(opts.query)
+    if opts.whole_word:
+        src = rf"(?<!\w)(?:{src})(?!\w)"
+    flags = re.MULTILINE
+    if not opts.case_sensitive:
+        flags |= re.IGNORECASE
+    try:
+        return re.compile(src, flags)
+    except re.error as exc:
+        raise QueryError(f"Invalid regex: {exc}") from None
+
+
+def build_prefilter(opts: SearchOptions):
+    """Return a fast bytes predicate, or None if no safe prefilter exists.
+
+    The predicate may return false positives (the real pattern runs afterwards)
+    but must never return a false negative for UTF-8 / ASCII-compatible files.
+    """
+    if opts.regex:
+        literal = _required_literal(opts.query)
+        if literal is None:
+            return None
+        needle = literal
+    else:
+        needle = opts.query
+
+    try:
+        nb = needle.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+
+    if opts.case_sensitive:
+        return lambda data: nb in data
+    if nb.isascii():
+        nl = nb.lower()
+        # bytes.lower() only folds ASCII, which is exactly what we want here.
+        return lambda data: nl in data.lower()
+    return None
+
+
+_REGEX_META = set(".^$*+?{}[]\\|()")
+
+
+def _required_literal(pattern: str) -> str | None:
+    """Longest run of plain characters that every match must contain.
+
+    Deliberately conservative: only used when the pattern has no alternation
+    or groups that could make the literal optional.
+    """
+    unescaped = re.sub(r"\\.", "", pattern)
+    if "|" in unescaped or "(" in unescaped or "[" in unescaped:
+        return None
+    best, cur, i = "", "", 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            # Escaped metachar is a literal; anything else (\d, \w...) breaks the run.
+            nxt = pattern[i + 1] if i + 1 < len(pattern) else ""
+            if nxt and nxt in _REGEX_META:
+                cur += nxt
+                i += 2
+                continue
+            best, cur = max(best, cur, key=len), ""
+            i += 2
+            continue
+        if ch in _REGEX_META:
+            # A quantifier makes the previous char optional/repeatable.
+            if ch in "*?{" and cur:
+                cur = cur[:-1]
+            best, cur = max(best, cur, key=len), ""
+            if ch == "{":
+                close = pattern.find("}", i)
+                i = close + 1 if close != -1 else len(pattern)
+            else:
+                i += 1
+            continue
+        cur += ch
+        i += 1
+    best = max(best, cur, key=len)
+    return best if len(best) >= 2 else None
+
+
+def decode(data: bytes) -> str | None:
+    """Decode file bytes, or return None if the file looks binary."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:].decode("utf-8", errors="replace")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    if b"\x00" in data[:PREFILTER_PROBE]:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
+def find_hits(text: str, pattern: re.Pattern[str], limit: int) -> tuple[list[LineHit], int, bool]:
+    """Run `pattern` over `text` once and group matches by line.
+
+    Keeps at most `limit` lines; matches beyond that are counted, not stored.
+    """
+    hits: list[LineHit] = []
+    append = hits.append
+    count = 0
+    line_no = 1
+    counted_to = 0
+    line_start = 0
+    line_end = -1
+    spans: list[tuple[int, int]] = []
+    tcount, tfind, trfind = text.count, text.find, text.rfind
+    n_text = len(text)
+
+    for m in pattern.finditer(text):
+        s, e = m.span()
+        if s == e:
+            continue
+        count += 1
+        if s > line_end:
+            if spans:
+                append(_make_hit(text, line_no, line_start, line_end, spans))
+                if len(hits) >= limit:
+                    # Count the remainder without building anything.
+                    count += len(pattern.findall(text, s)) - 1
+                    return hits, count, True
+            line_no += tcount("\n", counted_to, s)
+            counted_to = s
+            line_start = trfind("\n", 0, s) + 1
+            line_end = tfind("\n", s)
+            if line_end == -1:
+                line_end = n_text
+            spans = [(s - line_start, (e if e < line_end else line_end) - line_start)]
+        else:
+            spans.append((s - line_start, (e if e < line_end else line_end) - line_start))
+    if spans:
+        append(_make_hit(text, line_no, line_start, line_end, spans))
+    return hits, count, False
+
+
+def _make_hit(text: str, line_no: int, start: int, end: int, spans: list[tuple[int, int]]) -> LineHit:
+    line = text[start:end]
+    if line[-1:] == "\r":
+        line = line[:-1]
+    column = spans[0][0] + 1
+    if line[:1] not in (" ", "\t") and len(line) <= MAX_DISPLAY_LINE:
+        return LineHit(line_no, column, line, spans)
+
+    # Strip leading indentation so results line up nicely.
+    stripped = len(line) - len(line.lstrip(" \t"))
+    if stripped:
+        line = line[stripped:]
+        spans = [(max(0, a - stripped), max(0, b - stripped)) for a, b in spans]
+
+    if len(line) > MAX_DISPLAY_LINE:
+        first = spans[0][0]
+        offset = max(0, first - 80)
+        window = line[offset:offset + MAX_DISPLAY_LINE]
+        prefix = "…" if offset else ""
+        suffix = "…" if offset + MAX_DISPLAY_LINE < len(line) else ""
+        shift = len(prefix) - offset
+        new_spans = []
+        for a, b in spans:
+            a2, b2 = a + shift, min(b + shift, len(prefix) + len(window))
+            if a2 >= len(prefix) and a2 < b2:
+                new_spans.append((a2, b2))
+        line, spans = prefix + window + suffix, new_spans
+
+    return LineHit(line_no, column, line, list(spans))
+
+
+# --------------------------------------------------------------------------- #
+# Search driver
+# --------------------------------------------------------------------------- #
+
+def parse_extensions(text: str) -> set[str] | None:
+    """'cs, *.json .txt' -> {'cs', 'json', 'txt'}; '*' or blank -> None (all text files)."""
+    parts = [p.strip().lstrip("*").lstrip(".").lower() for p in re.split(r"[,;\s]+", text)]
+    parts = [p for p in parts if p]
+    if not parts or "*" in text.split():
+        return None
+    return set(parts)
+
+
+# --------------------------------------------------------------------------- #
+# Worker side (runs in pool processes)
+# --------------------------------------------------------------------------- #
+
+# (query, regex, case, word) -> (pattern, prefilter). Lives per worker process.
+_matcher_cache: dict[tuple, tuple] = {}
+
+
+def _matcher(key: tuple):
+    m = _matcher_cache.get(key)
+    if m is None:
+        q, rx, case, word = key
+        o = SearchOptions(root="", query=q, regex=rx, case_sensitive=case, whole_word=word)
+        m = (compile_pattern(o), build_prefilter(o))
+        if len(_matcher_cache) > 32:
+            _matcher_cache.clear()
+        _matcher_cache[key] = m
+    return m
+
+
+def scan_batch(paths: list[str], key: tuple, per_file_limit: int):
+    """Scan a batch of files. Returns (results, scanned, bytes, binary, errors)."""
+    pattern, prefilter = _matcher(key)
+    results = []
+    scanned = nbytes = binary = errors = 0
+    for path in paths:
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            errors += 1
+            continue
+        scanned += 1
+        nbytes += len(data)
+        if prefilter is not None and data[:2] not in (b"\xff\xfe", b"\xfe\xff") and not prefilter(data):
+            continue
+        text = decode(data)
+        if text is None:
+            binary += 1
+            continue
+        hits, count, truncated = find_hits(text, pattern, per_file_limit)
+        if hits:
+            results.append(FileResult(path, hits, count, truncated))
+    return results, scanned, nbytes, binary, errors
+
+
+def _noop():
+    return os.getpid()
+
+
+# --------------------------------------------------------------------------- #
+# Pool management
+# --------------------------------------------------------------------------- #
+
+_pool: cf.Executor | None = None
+_pool_lock = threading.Lock()
+
+
+def worker_count() -> int:
+    return max(1, min(32, os.cpu_count() or 4))
+
+
+def get_pool(kind: str = "process") -> cf.Executor:
+    """Shared executor, created once and reused by every search."""
+    global _pool
+    with _pool_lock:
+        if _pool is None:
+            if kind == "process":
+                try:
+                    ctx = multiprocessing.get_context("spawn")
+                    _pool = cf.ProcessPoolExecutor(max_workers=worker_count(), mp_context=ctx)
+                except (OSError, NotImplementedError):
+                    _pool = None
+            if _pool is None:
+                _pool = cf.ThreadPoolExecutor(max_workers=min(16, worker_count() + 4))
+        return _pool
+
+
+def warm_pool():
+    """Start worker processes ahead of the first search (call from a background thread)."""
+    pool = get_pool()
+    n = getattr(pool, "_max_workers", 1)
+    for f in [pool.submit(_noop) for _ in range(n * 2)]:
+        try:
+            f.result(timeout=30)
+        except Exception:
+            break
+
+
+def shutdown_pool():
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            _pool.shutdown(wait=False, cancel_futures=True)
+            _pool = None
+
+
+# --------------------------------------------------------------------------- #
+# Search driver
+# --------------------------------------------------------------------------- #
+
+class Search:
+    """One search run. Results are pushed into `results` (thread-safe queue)
+    as FileResult objects; `None` is pushed once the search is finished."""
+
+    BATCH_FILES = 48
+    BATCH_BYTES = 4 * 1024 * 1024
+
+    def __init__(self, opts: SearchOptions, executor: cf.Executor | None = None):
+        self.opts = opts
+        self.pattern = compile_pattern(opts)          # validates the query up front
+        self.key = (opts.query, opts.regex, opts.case_sensitive, opts.whole_word)
+        self.executor = executor
+        self.results: queue.SimpleQueue[FileResult | None] = queue.SimpleQueue()
+        self.stats = SearchStats()
+        self.done = threading.Event()
+        self._cancel = threading.Event()
+        self._lock = threading.Lock()
+        self._lines_kept = 0
+        self._t0 = 0.0
+
+    def start(self) -> "Search":
+        self._t0 = time.perf_counter()
+        if self.executor is None:
+            self.executor = get_pool()
+        threading.Thread(target=self._run, daemon=True, name="sift-walk").start()
+        return self
+
+    def cancel(self):
+        self._cancel.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    @property
+    def elapsed(self) -> float:
+        return self.stats.elapsed if self.done.is_set() else time.perf_counter() - self._t0
+
+    # -- internals --------------------------------------------------------- #
+
+    def _run(self):
+        ex = self.executor
+        workers = getattr(ex, "_max_workers", 4)
+        slots = threading.BoundedSemaphore(workers * 3)
+        pending: set[cf.Future] = set()
+        plock = threading.Lock()
+
+        def on_done(fut: cf.Future):
+            with plock:
+                pending.discard(fut)
+            slots.release()
+            if fut.cancelled() or self._cancel.is_set():
+                return
+            try:
+                results, scanned, nbytes, binary, errors = fut.result()
+            except Exception:
+                with self._lock:
+                    self.stats.errors += 1
+                return
+            with self._lock:
+                st = self.stats
+                st.files_scanned += scanned
+                st.bytes_read += nbytes
+                st.skipped_binary += binary
+                st.errors += errors
+                for r in results:
+                    st.files_matched += 1
+                    st.matches += r.match_count
+                    self._lines_kept += len(r.hits)
+            for r in results:
+                self.results.put(r)
+
+        def submit(batch: list[str]):
+            while not slots.acquire(timeout=0.1):
+                if self._cancel.is_set():
+                    return
+            # Once the on-screen budget is spent, keep just the first line per file.
+            limit = self.opts.max_hits_per_file if self._lines_kept < self.opts.max_total_hits else 1
+            try:
+                fut = ex.submit(scan_batch, batch, self.key, limit)
+            except RuntimeError:          # pool shut down
+                slots.release()
+                self._cancel.set()
+                return
+            with plock:
+                pending.add(fut)
+            fut.add_done_callback(on_done)
+
+        try:
+            self._walk(submit)
+        finally:
+            if self._cancel.is_set():
+                with plock:
+                    for f in list(pending):
+                        f.cancel()
+            while True:
+                with plock:
+                    waiting = list(pending)
+                if not waiting:
+                    break
+                cf.wait(waiting, timeout=0.2)
+            self.stats.elapsed = time.perf_counter() - self._t0
+            self.stats.cancelled = self._cancel.is_set()
+            self.done.set()
+            self.results.put(None)
+
+    def _walk(self, submit):
+        opts = self.opts
+        exts = opts.extensions
+        names = DEFAULT_FILENAMES if opts.filenames is None else opts.filenames
+        excluded = opts.excluded_dirs
+        max_size = opts.max_file_size
+        binary_exts = BINARY_EXTENSIONS
+        batch: list[str] = []
+        batch_bytes = 0
+        stack = [opts.root]
+        cancel = self._cancel
+
+        while stack and not cancel.is_set():
+            d = stack.pop()
+            try:
+                it = os.scandir(d)
+            except OSError:
+                continue
+            subdirs = []
+            with it:
+                for entry in it:
+                    name = entry.name
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if name.lower() not in excluded:
+                                subdirs.append(entry.path)
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+
+                    lname = name.lower()
+                    dot = lname.rfind(".")
+                    ext = lname[dot + 1:] if dot > 0 else ""
+                    if exts is None:
+                        if ext in binary_exts:
+                            continue
+                    elif ext not in exts and lname not in names:
+                        continue
+                    try:
+                        size = entry.stat().st_size   # free on Windows: scandir already has it
+                    except OSError:
+                        continue
+                    if size == 0 or size > max_size:
+                        continue
+                    batch.append(entry.path)
+                    batch_bytes += size
+                    if len(batch) >= self.BATCH_FILES or batch_bytes >= self.BATCH_BYTES:
+                        submit(batch)
+                        batch, batch_bytes = [], 0
+            # Stack is LIFO: push reversed so folders are visited in name order.
+            subdirs.sort(key=str.lower, reverse=True)
+            stack.extend(subdirs)
+        if batch and not cancel.is_set():
+            submit(batch)
+
+
+def search_blocking(opts: SearchOptions, executor: cf.Executor | None = None
+                    ) -> tuple[list[FileResult], SearchStats]:
+    """Convenience wrapper for scripts and tests."""
+    s = Search(opts, executor).start()
+    out: list[FileResult] = []
+    while (r := s.results.get()) is not None:
+        out.append(r)
+    out.sort(key=lambda r: r.path.lower())
+    return out, s.stats
