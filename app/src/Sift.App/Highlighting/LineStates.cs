@@ -7,6 +7,13 @@ namespace Sift.App.Highlighting;
 /// </summary>
 public sealed class LineStates
 {
+    /// <summary>
+    /// Only this many characters of a line are tokenized; the rest of a longer line (minified JSON/JS)
+    /// stays uncolored. Coloring cost in the editor grows much faster than the line length, so a 200 KB
+    /// one-line JSON file used to freeze the UI for many seconds. Same idea as VS Code's tokenization limit.
+    /// </summary>
+    public const int MaxTokenizedChars = 20_000;
+
     private readonly ILexer _lexer;
     private readonly Func<int, string> _lineText;
     private readonly int _lineCount;
@@ -17,7 +24,11 @@ public sealed class LineStates
     {
         _lexer = lexer;
         _lineCount = lineCount;
-        _lineText = lineText;
+        _lineText = i =>
+        {
+            var s = lineText(i);
+            return s.Length > MaxTokenizedChars ? s[..MaxTokenizedChars] : s;
+        };
     }
 
     public ILexer Lexer => _lexer;
