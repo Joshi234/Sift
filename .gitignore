@@ -5,3 +5,4 @@ build/
 dist/
 *.exe
 .pytest_cache/
+*.siftcache

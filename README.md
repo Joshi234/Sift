@@ -8,12 +8,12 @@ Sift only reads source and text files: `.cs`, `.json`, `.txt`, `.py`, `.ts`, `.x
 
 ## Installing
 
-**Installer (recommended):** run `Sift-Setup-1.2.0.exe`. It installs for your Windows account only, so you won't need administrator rights. The default location is `%LOCALAPPDATA%\Programs\Sift`. You can choose:
+**Installer (recommended):** run `Sift-Setup-1.3.0.exe`. It installs for your Windows account only, so you won't need administrator rights. The default location is `%LOCALAPPDATA%\Programs\Sift`. You can choose:
 
 * **Explorer context menu** (on by default): adds **Search with Sift** when you right-click a folder, a drive, or the empty background of an open folder. Sift opens with that folder selected and the cursor in the search box. On Windows 11 the option is under **Show more options** (or Shift+right-click).
 * **Start menu shortcut** (on by default) and **Desktop shortcut** (off by default).
 
-Running the installer again upgrades in place and remembers these choices. To remove Sift, use *Settings → Apps → Installed apps → Sift → Uninstall*. The uninstaller keeps your saved settings unless you tick *Remove my settings*. Silent install and uninstall work too: `Sift-Setup-1.2.0.exe /S`, then `Uninstall.exe /S`.
+Running the installer again upgrades in place and remembers these choices. To remove Sift, use *Settings → Apps → Installed apps → Sift → Uninstall*. The uninstaller keeps your saved settings unless you tick *Remove my settings*. Silent install and uninstall work too: `Sift-Setup-1.3.0.exe /S`, then `Uninstall.exe /S`.
 
 **Portable:** `Sift-Portable.exe` is a single file that runs from anywhere without installing. It starts a little slower, because it unpacks itself on each launch.
 
@@ -99,7 +99,7 @@ This creates a virtual environment, installs PySide6, Markdown and PyInstaller, 
 
 * `dist\portable\Sift.exe`: the single-file portable exe
 * `dist\app\Sift\`: the folder build that the installer packages
-* `dist\Sift-Setup-1.2.0.exe`: the installer. This step is skipped if NSIS isn't installed.
+* `dist\Sift-Setup-1.3.0.exe`: the installer. This step is skipped if NSIS isn't installed.
 
 The PyInstaller settings are in `sift.spec`; set `SIFT_MODE=onedir` for the folder build. The installer script is `installer/sift.nsi`.
 

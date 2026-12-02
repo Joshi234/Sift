@@ -7,8 +7,10 @@
 # folder on every launch, the folder build is already unpacked.
 
 import os
+import sys
 
 MODE = os.environ.get("SIFT_MODE", "onefile").lower()
+WINDOWS = sys.platform == "win32"   # the .ico and version resource only exist for Windows builds
 block_cipher = None
 
 # Qt pieces the app never touches. Dropping them keeps the download small and
@@ -27,7 +29,7 @@ a = Analysis(
     binaries=[],
     datas=[],
     hiddenimports=[
-        "gui", "engine", "highlight", "mdrender",
+        "gui", "engine", "highlight", "mdrender", "cache",
         # python-markdown loads its extensions by name at runtime
         "markdown.extensions.fenced_code", "markdown.extensions.tables",
         "markdown.extensions.sane_lists",
@@ -61,14 +63,15 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 common = dict(
     name="Sift",
-    icon="assets/sift.ico",
-    version="assets/version_info.txt",
     console=False,
     debug=False,
     strip=False,
     upx=False,                 # UPX saves little and trips antivirus heuristics
     disable_windowed_traceback=False,
 )
+if WINDOWS:
+    common["icon"] = "assets/sift.ico"
+    common["version"] = "assets/version_info.txt"
 
 if MODE == "onedir":
     exe = EXE(pyz, a.scripts, [], exclude_binaries=True, **common)

@@ -19,7 +19,7 @@ import mdrender
 from highlight import COLORS, LazyHighlighter, lexer_for_path
 
 APP_NAME = "Sift"
-APP_VERSION = "1.2"
+APP_VERSION = "1.3"
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 

@@ -15,7 +15,7 @@ SetCompressor /SOLID lzma
 !define APP_NAME     "Sift"
 !define APP_EXE      "Sift.exe"
 !ifndef VERSION
-  !define VERSION    "1.2.0"
+  !define VERSION    "1.3.0"
 !endif
 !define PUBLISHER    "Sift"
 !define UNINST_KEY   "Software\Microsoft\Windows\CurrentVersion\Uninstall\Sift"

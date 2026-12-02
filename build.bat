@@ -6,7 +6,7 @@ rem   dist\Sift-Setup-<version>.exe   installer (needs NSIS: https://nsis.source
 rem Requires 64-bit Python 3.10+ on PATH.
 setlocal
 cd /d "%~dp0"
-set VERSION=1.2.0
+set VERSION=1.3.0
 
 if not exist .venv (
     python -m venv .venv || goto :error
@@ -15,8 +15,12 @@ call .venv\Scripts\activate.bat || goto :error
 
 python -m pip install --upgrade pip >nul
 python -m pip install -r requirements.txt pyinstaller || goto :error
-python tests\test_engine.py || goto :error
-python tests\test_highlight.py || goto :error
+set QT_QPA_PLATFORM=offscreen
+for %%T in (tests\test_*.py) do (
+    echo.
+    echo Running %%T
+    python %%T || goto :error
+)
 
 set SIFT_MODE=onefile
 python -m PyInstaller sift.spec --noconfirm --clean --distpath dist\portable || goto :error
