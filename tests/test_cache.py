@@ -2047,6 +2047,7 @@ def _run_all():
     t0 = time.time()
     for name, fn in tests:
         t = time.time()
+        print(f"..    {name}", flush=True)      # shows which test is running if one hangs
         try:
             fn()
             print(f"ok    {name}  ({time.time() - t:.2f}s)", flush=True)
@@ -2054,6 +2055,7 @@ def _run_all():
             failed.append(name)
             print(f"FAIL  {name}", flush=True)
             traceback.print_exc()
+    print("..    shutting down worker pools", flush=True)
     _shutdown_pools()
     print(f"\n{len(tests) - len(failed)}/{len(tests)} tests passed in {time.time() - t0:.1f}s")
     if failed:
