@@ -35,17 +35,9 @@ fi
 python3 -m pip install --upgrade pip >/dev/null
 python3 -m pip install -r requirements.txt pyinstaller
 
-export QT_QPA_PLATFORM=offscreen
-tests=(tests/test_*.py)
-if [ ! -e "${tests[0]}" ]; then
-    echo "No test files found in tests/" >&2
-    exit 1
-fi
-for test in "${tests[@]}"; do
-    echo
-    echo "Running $test"
-    python3 "$test"    # set -e stops the build on the first failing file
-done
+# Every tests/test_*.py, each with a watchdog: a hung test dumps its stack and
+# fails instead of blocking the build (see tools/run_tests.py).
+python3 tools/run_tests.py
 echo
 echo "All tests passed."
 

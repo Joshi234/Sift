@@ -12,6 +12,7 @@ jobs:
   windows:
     name: Windows build
     runs-on: windows-latest
+    timeout-minutes: 40
     outputs:
       version: ${{ steps.version.outputs.version }}
     env:
@@ -92,6 +93,7 @@ jobs:
     name: GitHub release
     needs: [windows, linux]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
 
@@ -170,6 +172,7 @@ jobs:
   linux:
     name: Linux build
     runs-on: ubuntu-latest
+    timeout-minutes: 40
 
     steps:
       - uses: actions/checkout@v4

@@ -15,12 +15,7 @@ call .venv\Scripts\activate.bat || goto :error
 
 python -m pip install --upgrade pip >nul
 python -m pip install -r requirements.txt pyinstaller || goto :error
-set QT_QPA_PLATFORM=offscreen
-for %%T in (tests\test_*.py) do (
-    echo.
-    echo Running %%T
-    python %%T || goto :error
-)
+python tools\run_tests.py || goto :error
 
 set SIFT_MODE=onefile
 python -m PyInstaller sift.spec --noconfirm --clean --distpath dist\portable || goto :error
