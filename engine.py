@@ -375,9 +375,13 @@ class _Scanner:
     the per-file check removes.)
     """
 
-    def __init__(self, key: tuple, per_file_limit: int, live: tuple | None):
+    def __init__(self, key: tuple, per_file_limit: int, live: tuple | None, budget: int | None = None):
         self.pattern, self.prefilter = _matcher(key)
         self.limit = per_file_limit
+        # Lines this task may keep at full `limit`; past it, one line per file (all matches are still
+        # counted and every matching file is still reported). Bounds what is pickled back per task.
+        self.budget = budget
+        self.kept = 0
         self.results: list[FileResult] = []
         self.counts = [0, 0, 0, 0, 0]          # scanned, bytes, binary, errors, cached
         if live is not None:
@@ -394,8 +398,12 @@ class _Scanner:
         if text is None:
             counts[2] += 1
             return
-        hits, count, truncated = find_hits(text, self.pattern, self.limit)
+        limit = self.limit
+        if self.budget is not None:
+            limit = min(limit, max(1, self.budget - self.kept))
+        hits, count, truncated = find_hits(text, self.pattern, limit)
         if hits:
+            self.kept += len(hits)
             self.results.append(FileResult(path, hits, count, truncated))
 
     def from_disk(self, path: str):
@@ -444,12 +452,13 @@ class _Scanner:
             self.flush(run)
 
 
-def scan_batch(items: list, key: tuple, per_file_limit: int, live: tuple = ()):
+def scan_batch(items: list, key: tuple, per_file_limit: int, live: tuple = (), budget: int | None = None):
     """Scan a batch of files (paths, or cache locations: see _Scanner).
 
+    `budget` caps the lines kept by this task (see _Scanner).
     Returns (results, scanned, bytes, binary, errors, cached).
     """
-    sc = _Scanner(key, per_file_limit, live)
+    sc = _Scanner(key, per_file_limit, live, budget)
     sc.scan_items(items)
     return (sc.results, *sc.counts)
 
@@ -458,7 +467,7 @@ _FOLD_NAMES = os.path.normcase if os.path.normcase("A") != "A" else None   # cas
 
 
 def scan_dirs(dirs: list, key: tuple, per_file_limit: int, live: tuple, filt: WalkFilter,
-              cached: dict, check_links: bool = True):
+              cached: dict, check_links: bool = True, budget: int | None = None):
     """Scan whole directories (each one non-recursively): list, filter, validate, search.
 
     `cached` maps a directory path to ``{name: (size, mtime_ns, segment,
@@ -481,7 +490,7 @@ def scan_dirs(dirs: list, key: tuple, per_file_limit: int, live: tuple, filt: Wa
     (already filtered by excluded_dirs), misses are (path, size, mtime_ns).
     """
     t0 = time.thread_time()
-    sc = _Scanner(key, per_file_limit, live)
+    sc = _Scanner(key, per_file_limit, live, budget)
     subdirs: list[str] = []
     misses: list[tuple[str, int, int]] = []
     hits: list[tuple] = []
@@ -772,10 +781,14 @@ class Search:
             while not slots.acquire(timeout=0.1):
                 if self._cancel.is_set():
                     return
-            # Once the on-screen budget is spent, keep just the first line per file.
-            limit = self.opts.max_hits_per_file if self._lines_kept < self.opts.max_total_hits else 1
+            # What is left of the on-screen budget is shared by the tasks that can be in flight, so
+            # a task never sends back (and the GUI never unpickles) more than its share of lines;
+            # once it is spent, every file keeps just its first line.
+            opts = self.opts
+            share = max(0, opts.max_total_hits - self._lines_kept) // (workers * 3)
+            limit = min(opts.max_hits_per_file, max(1, share))
             try:
-                fut = ex.submit(fn, first, self.key, limit, live, *extra)
+                fut = ex.submit(fn, first, self.key, limit, live, *extra, budget=share)
             except RuntimeError:          # pool shut down
                 slots.release()
                 self._cancel.set()

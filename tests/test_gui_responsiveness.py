@@ -54,9 +54,9 @@ def recording(w):
     calls = []
     real = w.cache.open_folder
 
-    def rec(root, opts):
+    def rec(root, opts, max_files=None):
         calls.append(root)
-        real(root, opts)
+        real(root, opts, max_files)
     w.cache.open_folder = rec
     return calls
 
@@ -157,31 +157,35 @@ def test_too_many_files_are_not_preloaded():
             w.folder.setText(tree)
             w._preload_now()
             assert pump(cond=lambda: "Not preloaded" in w.cache_label.text(), timeout=10), w.cache_label.text()
-            assert calls == []
+            st = w.cache.status()
+            assert st.skipped_too_many and st.state == "ready" and st.files == 0, st   # the cache's walk gave up
+            assert w.cache_label.text() != "" and "10" in w.cache_label.text()
             w.max_preload_files = 1000
             w._preload_now()
-            assert pump(cond=lambda: calls, timeout=10)
+            assert pump(cond=lambda: w.cache.status().files == 40, timeout=10)
             assert w.cache.wait_idle(30)
-            assert w.cache.status().files == 40
+            assert w.cache.status().files == 40 and not w.cache.status().skipped_too_many
+            assert len(calls) == 2
         finally:
             w.close()
 
 
-def test_count_files_stops_at_the_limit():
-    seen = []
-
-    def walk():
-        for i in range(10**9):
-            seen.append(i)
-            yield i
-    n, done = gui.count_files(walk(), 1000, threading.Event())
-    assert done and n == 1001 and len(seen) == 1001, (n, len(seen))
-    # a budget of zero hands control back early; the same iterator can then be resumed
-    it = iter(range(5000))
-    n1, done1 = gui.count_files(it, 10**6, threading.Event(), budget=0.0)
-    assert not done1 and n1 < 5000
-    n2, done2 = gui.count_files(it, 10**6, threading.Event())
-    assert done2 and n1 + n2 == 5000
+def test_pausing_a_preload_does_not_leave_caching_shown():
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = os.path.join(tmp, "t")
+        make_files(tree, 3000, sub=30)
+        w = window(tmp)
+        try:
+            w.folder.setText(tree)
+            w._preload_now()
+            assert w.cache.status().state == "loading"
+            w._pause_preload()
+            assert pump(cond=lambda: w.cache.status().state != "loading", timeout=30)
+            w._poll_cache()
+            assert "Caching" not in w.cache_label.text(), w.cache_label.text()
+            assert w._preload_paused
+        finally:
+            w.close()
 
 
 # --------------------------------------------------------------------------- #

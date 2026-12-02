@@ -2306,6 +2306,181 @@ def test_dirs_cancel_and_stats_consistency():
 
 
 # --------------------------------------------------------------------------- #
+# cancel_preload, status() without the lock, _publish_many, max_files, hit cap
+# --------------------------------------------------------------------------- #
+
+def test_cancel_preload_settles_state():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        write_files(root, {f"d{i % 20}/f{i}.txt": "hello\n" * 50 for i in range(3000)})
+        with filecache(os.path.join(d, "c")) as c:
+            c.open_folder(root, preload_opts(root))
+            c.cancel_preload()
+            deadline = time.time() + 30
+            while c.status().state == "loading" and time.time() < deadline:
+                time.sleep(0.01)
+            st = c.status()
+            assert st.state in ("ready", "idle"), st.state
+            assert (st.state == "idle") == (st.files == 0)
+            c.wait_idle(30)
+            # a preload that is queued behind a busy worker and cancelled never starts, and still settles
+            c.open_folder(root, preload_opts(root))
+            c.cancel_preload()
+            c.cancel_preload()                                  # idempotent
+            c.wait_idle(30)
+            assert c.status().state in ("ready", "idle")
+            # and a later open_folder works normally
+            assert load(c, root).files == 3000
+
+
+def test_cancel_superseded_preload_keeps_new_one_loading():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        write_files(root, {"a.txt": "hello\n"})
+        with filecache(os.path.join(d, "c")) as c:
+            old = c._cancel
+            c.open_folder(root, preload_opts(root))
+            c._settle(old)                                      # a superseded job ending must not touch the state
+            assert c._state in ("loading", "ready")
+            c.wait_idle(30)
+
+
+def test_status_does_not_wait_for_the_lock():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        write_files(root, {"a.txt": "hello\n"})
+        with filecache(os.path.join(d, "c")) as c:
+            load(c, root)
+            got = []
+            with c._lock:                                       # a long classification holds the lock
+                t = threading.Thread(target=lambda: got.append(c.status()))
+                t.start()
+                t.join(5)
+                assert not t.is_alive(), "status() blocked on _lock"
+            assert got and got[0].files == 1 and got[0].state == "ready"
+
+
+def test_publish_many_matches_publish():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        names = {f"d{i % 3}/f{i}.txt": f"hello {i}\n" * 5 for i in range(30)}
+        write_files(root, names)
+        items = []
+        for p, size, mtime in walk_list(preload_opts(root)):
+            items.append((p, size, mtime, open(p, "rb").read()))
+        results = []
+        for many in (False, True):
+            with filecache(os.path.join(d, "c" + str(many)), persist=False) as c:
+                store = c._get_store()
+                entries = []
+                for p, size, mtime, data in items:
+                    loc = store.put(data)
+                    entries.append((os.path.normcase(p), p, size, mtime, loc))
+                if many:
+                    c._publish_many(store, entries)
+                    c._publish_many(store, [])
+                else:
+                    for e in entries:
+                        c._publish(store, *e)
+                for p, size, mtime, data in items:
+                    loc = c.lookup(p, size, mtime)
+                    assert loc is not None
+                dirs, by_dir = c.snapshot_dirs(root)
+                total = sum(len(m) for m in by_dir.values())
+                assert total == len(items)
+                assert c.status().files == len(items)
+                v0 = c._version
+                # republishing the same keys discards the old regions and keeps both indexes in sync
+                store2_entries = [(k, p, sz, mt, store.put(open(p, "rb").read())) for k, p, sz, mt, _l in entries]
+                if many:
+                    c._publish_many(store, store2_entries)
+                else:
+                    for e in store2_entries:
+                        c._publish(store, *e)
+                assert c._version > v0
+                results.append((sorted(by_dir), total, store.garbage, sorted(c._dirs)))
+                assert store.garbage == sum(e[4][2] for e in entries)
+                assert sum(len(m) for m in c.snapshot_dirs(root)[1].values()) == len(items)
+                # a retired store publishes nothing
+                other = cache.MemoryStore(1 << 20)
+                try:
+                    c._publish_many(other, [("zz", "zz", 1, 1, (store.names()[0], 0, 1))])
+                    assert "zz" not in c._index
+                finally:
+                    other.release()
+        assert results[0] == results[1]                 # same directories, counts, garbage and walk dirs
+
+
+def test_open_folder_max_files_skips_loading():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        write_files(root, {f"d{i % 4}/f{i}.txt": "hello\n" for i in range(40)})
+        with filecache(os.path.join(d, "c")) as c:
+            c.open_folder(root, preload_opts(root), max_files=10)
+            assert c.wait_idle(30)
+            st = c.status()
+            assert st.state == "ready" and st.skipped_too_many and st.files == 0 and st.error is None
+            c.open_folder(root, preload_opts(root), max_files=40)       # exactly at the limit is fine
+            assert c.wait_idle(30)
+            st = c.status()
+            assert st.files == 40 and not st.skipped_too_many
+            c.open_folder(root, preload_opts(root))
+            assert c.wait_idle(30) and not c.status().skipped_too_many
+
+
+def test_open_folder_max_files_stops_the_walk_early():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        write_files(root, {f"d{i % 50}/f{i}.txt": "x\n" for i in range(3000)})
+        seen = []
+        real = engine.walk_files
+
+        def counting(opts, cancel=None, on_dir=None):
+            for item in real(opts, cancel, on_dir):
+                seen.append(item)
+                yield item
+        engine.walk_files = counting
+        try:
+            with filecache(os.path.join(d, "c")) as c:
+                c.open_folder(root, preload_opts(root), max_files=100)
+                assert c.wait_idle(30)
+        finally:
+            engine.walk_files = real
+        assert len(seen) == 101, len(seen)
+
+
+def test_hit_cap_keeps_counts_exact_and_lists_every_file():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        per_file = 300
+        n_files = 120
+        write_files(root, {f"d{i % 6}/f{i}.txt": "hello\n" * per_file for i in range(n_files)})
+        for dir_pipeline in (False, True):
+            for total in (10 ** 9, 2000, 50, 0):
+                o = opts_for(root, max_total_hits=total, max_hits_per_file=200)
+
+                class S(engine.Search):
+                    pass
+                S.dir_pipeline = dir_pipeline
+                s = S(o, proc_pool()).start()
+                res = []
+                while (r := s.results.get()) is not None:
+                    res.append(r)
+                assert len(res) == n_files and s.stats.files_matched == n_files, (dir_pipeline, total)
+                assert s.stats.matches == n_files * per_file, (dir_pipeline, total, s.stats.matches)
+                assert all(r.match_count == per_file and 1 <= len(r.hits) <= 200 for r in res)
+                kept = sum(len(r.hits) for r in res)
+                if total == 10 ** 9:
+                    assert kept == n_files * 200                  # budget never runs out: the full per-file cap
+                else:
+                    assert kept < n_files * 200
+                    # roughly the budget plus one line for each file past it
+                    assert kept <= total * 2 + n_files, (dir_pipeline, total, kept)
+                if total == 0:
+                    assert all(len(r.hits) == 1 for r in res)
+
+
+# --------------------------------------------------------------------------- #
 # Leak check (keep last)
 # --------------------------------------------------------------------------- #
 

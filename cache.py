@@ -89,11 +89,12 @@ _CASE_SENSITIVE_FS = os.path.normcase("A") == "A"   # False on Windows
 
 def _threads(io: bool = False) -> int:
     """Threads for compressing / decompressing / reading: all usable cores.
-    zlib and file reads release the GIL, so these really run in parallel;
-    disk reads get twice as many to keep the drive's queue full."""
+    zlib and file reads release the GIL, so these really run in parallel.
+    Disk reads use few threads (2..4): this runs inside the GUI process, and every
+    extra thread that wakes up after a read competes with the UI thread for the GIL."""
     from engine import usable_cpus
     n = usable_cpus()
-    return max(4, n * 2) if io else max(2, n)
+    return min(4, max(2, n)) if io else max(2, n)
 
 
 def default_cache_dir() -> str:
@@ -610,6 +611,7 @@ class CacheStatus:
     full: bool                      # memory limit reached; some files are searched from disk
     pack_bytes: int
     error: str | None
+    skipped_too_many: bool = False  # open_folder(max_files=...) found more files than allowed; nothing was loaded
 
 
 class FileCache:
@@ -653,6 +655,8 @@ class FileCache:
         self._from_disk = 0
         self._pack_bytes = 0
         self._error: str | None = None
+        self._max_files: int | None = None
+        self._skipped = False
 
     # -- settings ---------------------------------------------------------- #
 
@@ -674,7 +678,7 @@ class FileCache:
                 self._jobs.clear()
             self._reset_memory()
         if reload:
-            self.open_folder(self._root, self._opts)
+            self.open_folder(self._root, self._opts, self._max_files)
 
     @property
     def _dir(self) -> str:
@@ -760,19 +764,41 @@ class FileCache:
 
     # -- public: loading ---------------------------------------------------- #
 
-    def open_folder(self, root: str, opts) -> None:
-        """Start loading `root` into memory in the background; returns immediately."""
+    def open_folder(self, root: str, opts, max_files: int | None = None) -> None:
+        """Start loading `root` into memory in the background; returns immediately.
+
+        With `max_files` the walk stops as soon as it has seen more files than that: nothing is loaded
+        (what the cache already holds for the root stays), the state becomes "ready" and
+        `status().skipped_too_many` is set."""
         if not self.enabled:
             self._state = "disabled"
             return
         self._cancel.set()                       # supersede any running preload
         cancel = self._cancel = threading.Event()
+        self._max_files = max_files
         with self._cv:
             self._jobs = deque(j for j in self._jobs if j[0] not in ("preload", "add"))
-            self._jobs.append(("preload", root, opts, cancel))
+            self._jobs.append(("preload", root, opts, cancel, max_files))
             self._state = "loading"
             self._ensure_worker()
             self._cv.notify_all()
+
+    def cancel_preload(self) -> None:
+        """Stop the running (or queued) preload. What was loaded stays; the state settles to "ready"
+        (or "idle" if nothing is cached) instead of staying "loading"."""
+        cancel = self._cancel
+        cancel.set()
+        with self._cv:
+            before = len(self._jobs)
+            self._jobs = deque(j for j in self._jobs if j[0] != "preload")
+            dropped = len(self._jobs) != before
+        if dropped:                              # never started, so nobody else will settle the state
+            self._settle(cancel)
+
+    def _settle(self, cancel: threading.Event) -> None:
+        """A preload ended early: leave "loading" unless a newer open_folder() took over."""
+        if cancel is self._cancel and self._state == "loading":
+            self._state = "ready" if self._index else "idle"
 
     def add_files(self, files: list) -> None:
         """Cache files a search had to read from disk (background)."""
@@ -812,14 +838,15 @@ class FileCache:
             self.wait_idle()
 
     def status(self) -> CacheStatus:
-        with self._lock:
-            store = self._store
-            files = len(self._index)
-            used = store.used if store else 0
-            full = bool(store and store.full)
+        # No lock: this is polled from the UI thread, which must never wait for a long
+        # operation holding _lock. len(dict) and the int attributes are atomic reads.
+        store = self._store
+        files = len(self._index)
+        used = store.used if store else 0
+        full = bool(store and store.full)
         state = "disabled" if not self.enabled else self._state
         return CacheStatus(self._root, state, files, used, self._from_pack, self._from_disk,
-                           self.memory_limit, full, self._pack_bytes, self._error)
+                           self.memory_limit, full, self._pack_bytes, self._error, self._skipped)
 
     # -- public: disk -------------------------------------------------------- #
 
@@ -941,6 +968,29 @@ class FileCache:
         if old is not None:
             store.discard(old[4])
 
+    def _publish_many(self, store: MemoryStore, entries: list) -> None:
+        """_publish() for a whole chunk under one lock acquisition.
+        entries: [(key, path, size, mtime, loc)]. Must stay in step with _publish()."""
+        if not entries:
+            return
+        discards = []
+        with self._lock:
+            if self._store is not store:
+                return
+            index, by_dir, dirs = self._index, self._by_dir, self._dirs
+            for key, path, size, mtime, loc in entries:
+                old = index.get(key)
+                index[key] = (size, mtime, loc[0], loc[1], loc[2], path)
+                nd, nn = os.path.split(key)
+                by_dir.setdefault(nd, {})[nn] = (size, mtime, loc[0], loc[1], loc[2])
+                if nd not in dirs:
+                    dirs[nd] = os.path.dirname(path)
+                if old is not None:
+                    discards.append(old[4])
+            self._version += len(entries)
+        for n in discards:
+            store.discard(n)
+
     def _unindex(self, key: str):
         """Remove an entry from both indexes and return it (call with _lock held)."""
         e = self._index.pop(key, None)
@@ -969,7 +1019,7 @@ class FileCache:
         store = self._get_store()
 
         def task(chunk):
-            n = 0
+            done = []
             for path, size, mtime in chunk:
                 if cancel.is_set():
                     break
@@ -988,12 +1038,13 @@ class FileCache:
                         loc = None
                 if loc is None:
                     continue
-                self._publish(store, os.path.normcase(path), path, size, mtime, loc)
-                n += 1
-            return n
+                done.append((os.path.normcase(path), path, size, mtime, loc))
+            self._publish_many(store, done)
+            time.sleep(0)                         # let the UI thread take the GIL between chunks
+            return len(done)
 
         threads = _threads(io=True)
-        chunks = [items[i:i + 32] for i in range(0, len(items), 32)]
+        chunks = [items[i:i + 256] for i in range(0, len(items), 256)]
         with ThreadPoolExecutor(threads) as ex:
             return sum(ex.map(task, chunks))
 
@@ -1015,14 +1066,15 @@ class FileCache:
                 corrupt.append(e)
                 failed.extend((p, s, m) for p, s, m, _o in files)
                 return 0
-            n = 0
+            done = []
             for path, size, mtime, off in files:
                 loc = slots.pop(path, None)
                 if loc is None or not store.write(loc, memoryview(block)[off:off + size]):
                     continue
-                self._publish(store, os.path.normcase(path), path, size, mtime, loc)
-                n += 1
-            return n
+                done.append((os.path.normcase(path), path, size, mtime, loc))
+            self._publish_many(store, done)
+            time.sleep(0)
+            return len(done)
 
         threads = _threads()
         with ThreadPoolExecutor(threads) as ex:
@@ -1033,7 +1085,13 @@ class FileCache:
 
     # -- jobs ------------------------------------------------------------------- #
 
-    def _do_preload(self, root: str, opts, cancel: threading.Event) -> None:
+    def _do_preload(self, root: str, opts, cancel: threading.Event, max_files: int | None = None) -> None:
+        try:
+            self._preload(root, opts, cancel, max_files)
+        finally:
+            self._settle(cancel)                  # every early return / cancellation leaves "loading"
+
+    def _preload(self, root: str, opts, cancel: threading.Event, max_files: int | None) -> None:
         if not self.enabled or cancel.is_set():
             return
         from engine import walk_files
@@ -1050,42 +1108,56 @@ class FileCache:
         self._prefix = prefix if prefix.endswith(sep) else prefix + sep
         self._state = "loading"
         self._error = None
+        self._skipped = False
 
         walked_dirs: list[str] = []
-        files = list(walk_files(opts, cancel, walked_dirs.append))
+        files: list = []
+        for path_size_mtime in walk_files(opts, cancel, walked_dirs.append):
+            files.append(path_size_mtime)
+            if max_files is not None and len(files) > max_files:
+                break                             # one past the limit is enough to know
+            if not len(files) & 255:
+                time.sleep(0)                     # the walk holds the GIL; let the UI thread in
         if cancel.is_set():
             return
+        if max_files is not None and len(files) > max_files:
+            self._skipped = True                  # too big to preload: searches read from disk
+            self._state = "ready"
+            return
 
-        # Classify: valid in memory / stale / new; and what vanished.
+        # Classify: valid in memory / stale / new; and what vanished. Only a snapshot is taken under
+        # the lock; the loop over every file runs outside it (status() and publishers never wait for it).
         with self._lock:
-            idx = self._index
+            idx = dict(self._index)
             store = self._store
-            seen = set()
-            need = []
-            stale_bytes = 0
-            for path, size, mtime in files:
-                k = os.path.normcase(path)
-                seen.add(k)
-                e = idx.get(k)
-                if e is None:
-                    need.append((path, size, mtime))
-                elif e[0] != size or e[1] != mtime:
-                    need.append((path, size, mtime))
-                    stale_bytes += e[4]
-            gone = [k for k in idx if k not in seen]
-            gone_bytes = sum(idx[k][4] for k in gone)
-            garbage = (store.garbage if store else 0) + stale_bytes + gone_bytes
+            store_garbage = store.garbage if store else 0
             used = store.used if store else 0
+        seen = set()
+        need = []
+        stale_bytes = 0
+        for path, size, mtime in files:
+            k = os.path.normcase(path)
+            seen.add(k)
+            e = idx.get(k)
+            if e is None:
+                need.append((path, size, mtime))
+            elif e[0] != size or e[1] != mtime:
+                need.append((path, size, mtime))
+                stale_bytes += e[4]
+        gone = [k for k in idx if k not in seen]
+        gone_bytes = sum(idx[k][4] for k in gone)
+        garbage = store_garbage + stale_bytes + gone_bytes
         changed = bool(gone)
         if idx and garbage * 3 > used:            # too fragmented: start over, nothing is lost
             self._reset_memory()
             need = list(files)
         elif gone:
-            with self._lock:
-                for k in gone:
-                    e = self._unindex(k)
-                    if e is not None and self._store is not None:
-                        self._store.discard(e[4])
+            for i in range(0, len(gone), 2048):   # in slices, so the lock is never held for long
+                with self._lock:
+                    for k in gone[i:i + 2048]:
+                        e = self._unindex(k)
+                        if e is not None and self._store is not None:
+                            self._store.discard(e[4])
         with self._lock:                          # the folders as they are now (vanished ones drop out)
             self._dirs = {os.path.normcase(d): d for d in walked_dirs}
             self._version += 1

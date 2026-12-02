@@ -1247,25 +1247,6 @@ def is_broad_folder(path: str) -> bool:
         return False
 
 
-def count_files(walk, limit: int, cancel: threading.Event, budget: float | None = None) -> tuple[int, bool]:
-    """Consume the file walk `walk` (an iterator), stopping once more than `limit` files were seen,
-    on `cancel`, or after `budget` seconds. Returns (files counted, walk finished or limit exceeded).
-    A walk that returns (False) can be resumed by calling this again with the same iterator."""
-    n = 0
-    stop = None if budget is None else time.perf_counter() + budget
-    for _ in walk:
-        n += 1
-        if n > limit:
-            return n, True
-        if not n & 255:
-            if cancel.is_set():
-                return n, True
-            if stop is not None and time.perf_counter() > stop:
-                return n, False
-            time.sleep(0)                           # let the UI thread have the GIL
-    return n, True
-
-
 class MainWindow(QMainWindow):
     # results -> model: one _drain() handles at most this long, then yields to the event loop
     DRAIN_BUDGET = 0.008
@@ -1273,8 +1254,6 @@ class MainWindow(QMainWindow):
     RESUME_DELAY_MS = 1500      # preload restarts this long after a search ends
     PUBLISH_FREE = 1500         # up to this many rows the view is refreshed on every drain
     PUBLISH_COST = 1e-5         # beyond it: at most once per (rows shown x this many seconds)
-    PRELOAD_QUICK = 0.05        # a folder whose file count is known within this long is decided synchronously
-    _gate_done = Signal(int, bool, int)
 
     def __init__(self, initial_root: str | None = None, settings: QSettings | None = None):
         super().__init__()
@@ -1297,10 +1276,7 @@ class MainWindow(QMainWindow):
         self._published_at = 0.0
         self._preload_paused = False
         self._preload_key = None                      # what the cache was last asked to load
-        self._gate_token = 0
-        self._gate_cancel = threading.Event()
         self._preload_note = ""                       # why the current folder is not preloaded
-        self._gate_done.connect(self._on_gate)
         if sys.getswitchinterval() > 0.002:           # the cache's loader threads must not starve the UI
             sys.setswitchinterval(0.001)
         self.cache_timer.timeout.connect(self._poll_cache)
@@ -1556,7 +1532,6 @@ class MainWindow(QMainWindow):
         if self.search:
             self.search.cancel()
         self.preload_timer.stop()
-        self._gate_cancel.set()
         self.cache_timer.stop()
         self.cache.close()          # saves to disk if there are unsaved changes
         shutdown_pool()
@@ -1608,7 +1583,6 @@ class MainWindow(QMainWindow):
         self.preload_timer.stop()
         folder = self._current_folder()
         if not (folder and self.cache_settings["enabled"] and self.cache_settings["preload"]):
-            self._gate_cancel.set()
             self._preload_note = ""
             self._poll_cache()
             return
@@ -1620,35 +1594,13 @@ class MainWindow(QMainWindow):
         if not force and key == self._preload_key:
             return
         self._preload_key = key
-        self._gate_cancel.set()                       # supersede an earlier folder check
-        self._gate_token += 1
         self._preload_note = ""
         if is_broad_folder(folder):
             self._preload_note = "Not preloaded: too broad a folder \u2013 searches read from disk"
             self._poll_cache()
             return
-        # Count the files (bounded) before committing to load them. The count runs in a thread (a slow or
-        # network drive must not block the UI); a quick answer is awaited briefly and decided now, a slow
-        # one arrives through _gate_done.
-        limit = self.max_preload_files
-        cancel = self._gate_cancel = threading.Event()
-        token = self._gate_token
-        result: list = []
-
-        def work():
-            n, _ = count_files(engine.walk_files(opts, cancel), limit, cancel)
-            result.append(n)
-            if not cancel.is_set():
-                self._gate_done.emit(token, n <= limit, n)
-
-        t = threading.Thread(target=work, daemon=True, name="sift-gate")
-        t.start()
-        t.join(self.PRELOAD_QUICK)
-        if result:
-            self._gate_token += 1                     # the queued signal (if any) is now stale
-            self._gate(folder, opts, result[0], limit)
-            return
-        self._preload_note = "Checking folder size\u2026"
+        # The cache's own walk stops one file past the limit and then loads nothing (status().skipped_too_many).
+        self.cache.open_folder(folder, opts, max_files=self.max_preload_files)
         self._poll_cache()
 
     def _pause_preload(self):
@@ -1657,14 +1609,7 @@ class MainWindow(QMainWindow):
         is resumed (cheaply: only the missing files) when the search ends."""
         if self.cache.status().state != "loading":
             return
-        try:
-            cancel = getattr(self.cache, "cancel_preload", None)
-            if cancel is not None:
-                cancel()
-            else:
-                self.cache._cancel.set()
-        except Exception:
-            return
+        self.cache.cancel_preload()
         self._preload_paused = True
 
     def _resume_preload(self):
@@ -1679,31 +1624,14 @@ class MainWindow(QMainWindow):
     def _searching(self) -> bool:
         return self.search is not None and not self.search.done.is_set()
 
-    def _gate(self, folder, opts, n: int, limit: int):
-        if self._searching():
-            self._preload_paused = True
-            return
-        if n > limit:
-            self._preload_note = f"Not preloaded: more than {limit:,} files \u2013 searches read from disk"
-        else:
-            self._preload_note = ""
-            self.cache.open_folder(folder, opts)
-        self._poll_cache()
-
-    def _on_gate(self, token: int, ok: bool, n: int):
-        if token != self._gate_token:
-            return
-        folder = self._current_folder()
-        if folder is None:
-            return
-        self._gate(folder, self._walk_options(folder, "x"), 0 if ok else n, self.max_preload_files)
-
     def _poll_cache(self):
         st = self.cache.status()
         if st.state == "disabled" or (st.state == "idle" and not st.files):
             text = ""
         elif st.state == "loading":
             text = f"Caching\u2026 {st.files:,} files"
+        elif st.skipped_too_many:
+            text = f"Not preloaded: more than {self.max_preload_files:,} files \u2013 searches read from disk"
         elif st.full:
             text = f"Memory cache full ({format_size(st.memory_limit)}) \u2013 rest read from disk"
         else:
