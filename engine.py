@@ -130,6 +130,7 @@ class SearchStats:
     bytes_read: int = 0
     skipped_binary: int = 0
     errors: int = 0
+    files_cached: int = 0           # files served from the in-memory cache
     elapsed: float = 0.0
     cancelled: bool = False
 
@@ -347,18 +348,37 @@ def _matcher(key: tuple):
     return m
 
 
-def scan_batch(paths: list[str], key: tuple, per_file_limit: int):
-    """Scan a batch of files. Returns (results, scanned, bytes, binary, errors)."""
+def scan_batch(items: list, key: tuple, per_file_limit: int, live: tuple = ()):
+    """Scan a batch of files.
+
+    Each item is either a path (read from disk) or a ``(path, segment, offset,
+    length)`` tuple pointing at the file's bytes in a shared-memory segment of
+    the file cache. `live` names the cache segments that currently exist, so a
+    worker can let go of segments the cache has retired.
+
+    Returns (results, scanned, bytes, binary, errors, cached).
+    """
     pattern, prefilter = _matcher(key)
     results = []
-    scanned = nbytes = binary = errors = 0
-    for path in paths:
-        try:
-            with open(path, "rb") as fh:
-                data = fh.read()
-        except OSError:
-            errors += 1
-            continue
+    scanned = nbytes = binary = errors = cached = 0
+    if live is not None:
+        _release_segments(live)
+    for item in items:
+        data = None
+        if type(item) is tuple:
+            path = item[0]
+            data = _cached_bytes(item)
+            if data is not None:
+                cached += 1
+        else:
+            path = item
+        if data is None:
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                errors += 1
+                continue
         scanned += 1
         nbytes += len(data)
         if prefilter is not None and data[:2] not in (b"\xff\xfe", b"\xfe\xff") and not prefilter(data):
@@ -370,7 +390,47 @@ def scan_batch(paths: list[str], key: tuple, per_file_limit: int):
         hits, count, truncated = find_hits(text, pattern, per_file_limit)
         if hits:
             results.append(FileResult(path, hits, count, truncated))
-    return results, scanned, nbytes, binary, errors
+    return results, scanned, nbytes, binary, errors, cached
+
+
+# Shared-memory segments of the file cache this process has mapped.
+_segments: dict = {}
+_segments_live: tuple = ()
+
+
+def _cached_bytes(item) -> bytes | None:
+    _path, name, off, n = item
+    shm = _segments.get(name)
+    if shm is None:
+        try:
+            import cache
+            shm = cache.attach_segment(name)
+        except Exception:
+            return None                  # segment gone: fall back to the disk
+        _segments[name] = shm
+    try:
+        return bytes(shm.buf[off:off + n])
+    except Exception:
+        return None
+
+
+def _release_segments(live: tuple) -> int:
+    """Unmap segments that are no longer in `live`. Returns how many were released."""
+    global _segments_live
+    if live == _segments_live:
+        return 0
+    _segments_live = live
+    keep = set(live)
+    released = 0
+    for name in [n for n in _segments if n not in keep]:
+        shm = _segments.pop(name)
+        try:
+            import cache
+            cache.detach_segment(shm)
+        except Exception:
+            pass
+        released += 1
+    return released
 
 
 def _noop():
@@ -435,8 +495,10 @@ class Search:
     BATCH_FILES = 48
     BATCH_BYTES = 4 * 1024 * 1024
 
-    def __init__(self, opts: SearchOptions, executor: cf.Executor | None = None):
+    def __init__(self, opts: SearchOptions, executor: cf.Executor | None = None, cache=None):
         self.opts = opts
+        self.cache = cache if cache is not None and cache.enabled else None
+        self.cache_misses: list[tuple[str, int, int]] = []   # files the cache didn't have
         self.pattern = compile_pattern(opts)          # validates the query up front
         self.key = (opts.query, opts.regex, opts.case_sensitive, opts.whole_word)
         self.executor = executor
@@ -474,6 +536,11 @@ class Search:
         slots = threading.BoundedSemaphore(workers * 3)
         pending: set[cf.Future] = set()
         plock = threading.Lock()
+        cache = self.cache
+        live = None
+        if cache is not None:
+            cache.begin_search()
+            live = cache.live_segments()
 
         def on_done(fut: cf.Future):
             with plock:
@@ -482,7 +549,7 @@ class Search:
             if fut.cancelled() or self._cancel.is_set():
                 return
             try:
-                results, scanned, nbytes, binary, errors = fut.result()
+                results, scanned, nbytes, binary, errors, cached = fut.result()
             except Exception:
                 with self._lock:
                     self.stats.errors += 1
@@ -493,6 +560,7 @@ class Search:
                 st.bytes_read += nbytes
                 st.skipped_binary += binary
                 st.errors += errors
+                st.files_cached += cached
                 for r in results:
                     st.files_matched += 1
                     st.matches += r.match_count
@@ -507,7 +575,7 @@ class Search:
             # Once the on-screen budget is spent, keep just the first line per file.
             limit = self.opts.max_hits_per_file if self._lines_kept < self.opts.max_total_hits else 1
             try:
-                fut = ex.submit(scan_batch, batch, self.key, limit)
+                fut = ex.submit(scan_batch, batch, self.key, limit, live)
             except RuntimeError:          # pool shut down
                 slots.release()
                 self._cancel.set()
@@ -531,71 +599,97 @@ class Search:
                 cf.wait(waiting, timeout=0.2)
             self.stats.elapsed = time.perf_counter() - self._t0
             self.stats.cancelled = self._cancel.is_set()
+            if cache is not None:
+                cache.end_search()
+                if self.cache_misses and not self.stats.cancelled:
+                    cache.add_files(self.cache_misses)   # cache them for the next search
             self.done.set()
             self.results.put(None)
 
     def _walk(self, submit):
         opts = self.opts
-        exts = opts.extensions
-        names = DEFAULT_FILENAMES if opts.filenames is None else opts.filenames
-        excluded = opts.excluded_dirs
-        max_size = opts.max_file_size
-        binary_exts = BINARY_EXTENSIONS
-        batch: list[str] = []
+        cache = self.cache
+        lookup = cache.lookup if cache is not None else None
+        misses = self.cache_misses
+        batch: list = []
         batch_bytes = 0
-        stack = [opts.root]
-        cancel = self._cancel
-
-        while stack and not cancel.is_set():
-            d = stack.pop()
-            try:
-                it = os.scandir(d)
-            except OSError:
-                continue
-            subdirs = []
-            with it:
-                for entry in it:
-                    name = entry.name
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            if name.lower() not in excluded:
-                                subdirs.append(entry.path)
-                            continue
-                        if not entry.is_file(follow_symlinks=False):
-                            continue
-                    except OSError:
-                        continue
-
-                    lname = name.lower()
-                    dot = lname.rfind(".")
-                    ext = lname[dot + 1:] if dot > 0 else ""
-                    if exts is None:
-                        if ext in binary_exts:
-                            continue
-                    elif ext not in exts and lname not in names:
-                        continue
-                    try:
-                        size = entry.stat().st_size   # free on Windows: scandir already has it
-                    except OSError:
-                        continue
-                    if size == 0 or size > max_size:
-                        continue
-                    batch.append(entry.path)
-                    batch_bytes += size
-                    if len(batch) >= self.BATCH_FILES or batch_bytes >= self.BATCH_BYTES:
-                        submit(batch)
-                        batch, batch_bytes = [], 0
-            # Stack is LIFO: push reversed so folders are visited in name order.
-            subdirs.sort(key=str.lower, reverse=True)
-            stack.extend(subdirs)
-        if batch and not cancel.is_set():
+        for path, size, mtime in walk_files(opts, self._cancel):
+            if lookup is not None:
+                loc = lookup(path, size, mtime)
+                if loc is None:
+                    misses.append((path, size, mtime))
+                    batch.append(path)
+                else:
+                    batch.append(loc)
+            else:
+                batch.append(path)
+            batch_bytes += size
+            if len(batch) >= self.BATCH_FILES or batch_bytes >= self.BATCH_BYTES:
+                submit(batch)
+                batch, batch_bytes = [], 0
+        if batch and not self._cancel.is_set():
             submit(batch)
 
 
-def search_blocking(opts: SearchOptions, executor: cf.Executor | None = None
+def walk_files(opts: SearchOptions, cancel: threading.Event | None = None):
+    """Yield (path, size, mtime_ns) for every file the options select.
+
+    Folders in `excluded_dirs` are never entered; extension, size and edit-time
+    checks use the stat info os.scandir already has (free on Windows).
+    """
+    exts = opts.extensions
+    names = DEFAULT_FILENAMES if opts.filenames is None else opts.filenames
+    excluded = opts.excluded_dirs
+    max_size = opts.max_file_size
+    binary_exts = BINARY_EXTENSIONS
+    stack = [opts.root]
+    is_set = cancel.is_set if cancel is not None else (lambda: False)
+
+    while stack and not is_set():
+        d = stack.pop()
+        try:
+            it = os.scandir(d)
+        except OSError:
+            continue
+        subdirs = []
+        with it:
+            for entry in it:
+                name = entry.name
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if name.lower() not in excluded:
+                            subdirs.append(entry.path)
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+
+                lname = name.lower()
+                dot = lname.rfind(".")
+                ext = lname[dot + 1:] if dot > 0 else ""
+                if exts is None:
+                    if ext in binary_exts:
+                        continue
+                elif ext not in exts and lname not in names:
+                    continue
+                try:
+                    st = entry.stat()   # free on Windows: scandir already has it
+                except OSError:
+                    continue
+                size = st.st_size
+                if size == 0 or size > max_size:
+                    continue
+                yield entry.path, size, st.st_mtime_ns
+        # Stack is LIFO: push reversed so folders are visited in name order.
+        subdirs.sort(key=str.lower, reverse=True)
+        stack.extend(subdirs)
+
+
+def search_blocking(opts: SearchOptions, executor: cf.Executor | None = None, cache=None
                     ) -> tuple[list[FileResult], SearchStats]:
     """Convenience wrapper for scripts and tests."""
-    s = Search(opts, executor).start()
+    s = Search(opts, executor, cache).start()
     out: list[FileResult] = []
     while (r := s.results.get()) is not None:
         out.append(r)
