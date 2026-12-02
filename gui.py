@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from engine import (
     DEFAULT_EXCLUDED_DIRS, DEFAULT_EXTENSIONS, FileResult, LineHit, QueryError,
@@ -33,7 +34,7 @@ IS_MAC = sys.platform == "darwin"
 
 from PySide6.QtCore import (
     QAbstractItemModel, QDir, QModelIndex, QPoint, QPointF, QRect, QRectF, QSettings,
-    QSize, Qt, QTimer, QUrl, Signal,
+    QObject, QSize, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QIcon,
@@ -383,28 +384,38 @@ class ResultsModel(QAbstractItemModel):
     def __init__(self):
         super().__init__()
         self.files: list[FileNode] = []
+        self.shown = 0                  # files[:shown] are visible to the view; the rest wait for publish()
         self.root = ""
         self.total_hits = 0
 
     def reset(self, root: str):
         self.beginResetModel()
-        self.files, self.root, self.total_hits = [], root, 0
+        self.files, self.root, self.total_hits, self.shown = [], root, 0, 0
         self.endResetModel()
 
-    def append(self, results: list[FileResult]):
-        if not results:
-            return
-        n = len(self.files)
-        self.beginInsertRows(QModelIndex(), n, n + len(results) - 1)
+    def add_pending(self, results: list[FileResult]):
+        """Keep results without telling the view. A QTreeView relayouts every top-level row (one Python
+        call each) on each insert, so a streaming search publishes in growing steps instead."""
         for r in results:
             self.files.append(FileNode(r, self.root))
             self.total_hits += r.match_count
-        self.endInsertRows()
+
+    def publish(self):
+        n, m = self.shown, len(self.files)
+        if m > n:
+            self.beginInsertRows(QModelIndex(), n, m - 1)
+            self.shown = m
+            self.endInsertRows()
+
+    def append(self, results: list[FileResult]):
+        self.add_pending(results)
+        self.publish()
 
     def sort_by_path(self):
         self.layoutAboutToBeChanged.emit()
         old = self.persistentIndexList()
         old_nodes = [(i, self.files[i.row()] if i.internalId() == 0 else self.files[i.internalId() - 1]) for i in old]
+        self.publish()
         self.files.sort(key=lambda f: (f.folder.lower(), f.name.lower()))
         pos = {id(f): r for r, f in enumerate(self.files)}
         new = []
@@ -432,7 +443,7 @@ class ResultsModel(QAbstractItemModel):
 
     def rowCount(self, parent=QModelIndex()):
         if not parent.isValid():
-            return len(self.files)
+            return self.shown
         if parent.internalId() == 0:
             return len(self.files[parent.row()].result.hits)
         return 0
@@ -476,8 +487,9 @@ class ResultsModel(QAbstractItemModel):
 
 
 class ResultDelegate(QStyledItemDelegate):
-    FILE_H = 26
-    HIT_H = 22
+    # One height for every row: the view can then lay out 100k rows without asking the
+    # delegate about each of them (non-uniform heights cost ~400k sizeHint calls per search).
+    ROW_H = 24
     GUTTER = 44
 
     def __init__(self, view: QTreeView, mono: QFont, ui: QFont):
@@ -496,7 +508,7 @@ class ResultDelegate(QStyledItemDelegate):
         self._tok_cache: dict = {}
 
     def sizeHint(self, option, index):
-        return QSize(100, self.FILE_H if index.data(KIND_ROLE) == FILE else self.HIT_H)
+        return QSize(100, self.ROW_H)
 
     def paint(self, p: QPainter, option: QStyleOptionViewItem, index):
         p.save()
@@ -624,7 +636,7 @@ class ResultsView(QTreeView):
         super().__init__()
         self.placeholder = "Pick a folder, type what you're looking for, press Enter."
         self.setHeaderHidden(True)
-        self.setUniformRowHeights(False)
+        self.setUniformRowHeights(True)
         self.setMouseTracking(True)
         self.setIndentation(16)
         self.setAnimated(False)
@@ -927,6 +939,8 @@ CACHE_GROUP = "cache"
 MEMORY_MB_RANGE = (64, 65536)
 DISK_MB_RANGE = (16, 1048576)
 LEVEL_RANGE = (1, 9)
+PRELOAD_FILES_RANGE = (1000, 50_000_000)
+DEFAULT_PRELOAD_FILES = 200_000
 
 
 def auto_workers() -> int:
@@ -989,6 +1003,16 @@ def normalize_cache_settings(raw: dict) -> dict:
     return out
 
 
+def load_preload_limit(qs: QSettings) -> int:
+    """Largest folder (in files) that is preloaded automatically."""
+    return _as_int(qs.value(f"{CACHE_GROUP}/max_preload_files"), *PRELOAD_FILES_RANGE, DEFAULT_PRELOAD_FILES)
+
+
+def save_preload_limit(qs: QSettings, n: int) -> None:
+    qs.setValue(f"{CACHE_GROUP}/max_preload_files", _as_int(n, *PRELOAD_FILES_RANGE, DEFAULT_PRELOAD_FILES))
+    qs.sync()
+
+
 def _key(k: str) -> str:
     return "search/workers" if k == "workers" else f"{CACHE_GROUP}/{k}"
 
@@ -1027,7 +1051,7 @@ def format_size(n: float) -> str:
 
 
 class CacheSettingsDialog(QDialog):
-    def __init__(self, parent, cache: FileCache, values: dict):
+    def __init__(self, parent, cache: FileCache, values: dict, max_files: int = DEFAULT_PRELOAD_FILES):
         super().__init__(parent)
         self.cache = cache
         self.setWindowTitle("Settings")
@@ -1068,6 +1092,12 @@ class CacheSettingsDialog(QDialog):
         self.disk.setSingleStep(256)
         self.disk.setSuffix(" MB")
         self.disk.setToolTip("When the cache folder grows beyond this, the oldest caches are deleted.")
+        self.max_files = QSpinBox()
+        self.max_files.setRange(*PRELOAD_FILES_RANGE)
+        self.max_files.setSingleStep(50_000)
+        self.max_files.setGroupSeparatorShown(True)
+        self.max_files.setToolTip("Folders with more files than this are not preloaded "
+                                  "(drive roots and your home folder never are). Searching them still works.")
         self.level = QSpinBox()
         self.level.setRange(*LEVEL_RANGE)
         self.level.setToolTip("1 = fastest to write, 9 = smallest on disk.")
@@ -1075,6 +1105,10 @@ class CacheSettingsDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(_label("Memory limit"))
         row.addWidget(self.memory)
+        row.addSpacing(16)
+        row.addWidget(_label("Preload folders with up to"))
+        row.addWidget(self.max_files)
+        row.addWidget(_label("files"))
         row.addStretch(1)
         lay.addLayout(row)
 
@@ -1121,6 +1155,7 @@ class CacheSettingsDialog(QDialog):
         self.enabled.toggled.connect(self._sync_enabled)
         self.persist.toggled.connect(self._sync_enabled)
         self.set_values(values)
+        self.max_files.setValue(max_files)
         self._update_usage()
 
     def set_values(self, v: dict):
@@ -1146,7 +1181,7 @@ class CacheSettingsDialog(QDialog):
 
     def _sync_enabled(self, *_):
         on = self.enabled.isChecked()
-        for w in (self.preload, self.memory, self.persist, self.level):
+        for w in (self.preload, self.memory, self.persist, self.level, self.max_files):
             w.setEnabled(on)
         disk_on = on and self.persist.isChecked()
         for w in (self.dir, self.browse_btn, self.reset_btn, self.disk):
@@ -1174,21 +1209,100 @@ class CacheSettingsDialog(QDialog):
             self._update_usage()
 
 
+class IdleAddCache:
+    """What a Search sees as its cache: everything is forwarded, except that "cache the files I had to read"
+    is held back until the UI has settled. Started the moment a search ends, that load (many threads reading
+    files) competes with the final relayout of the result list for the GIL and freezes the window."""
+
+    def __init__(self, cache: FileCache):
+        self._cache = cache
+        self.pending: list = []
+
+    def __getattr__(self, name):
+        return getattr(self._cache, name)
+
+    def add_files(self, files) -> None:
+        if self._cache.enabled and files:
+            self.pending.extend(files)
+
+    def flush(self) -> None:
+        files, self.pending = self.pending, []
+        if files:
+            self._cache.add_files(files)
+
+
+def is_broad_folder(path: str) -> bool:
+    """Filesystem / drive / share roots and the home folder: never worth preloading.
+    (Typing "D:\\" or "/" on the way to a real path must not start caching a whole drive.)"""
+    p = os.path.normcase(os.path.abspath(path))
+    if os.path.dirname(p) == p:                     # "/", "C:\\"
+        return True
+    if IS_WIN:
+        drive, rest = os.path.splitdrive(p)
+        if drive.startswith("\\\\") and rest.strip("\\/") == "":      # \\server\share
+            return True
+    try:
+        return os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(os.path.expanduser("~")))
+    except OSError:
+        return False
+
+
+def count_files(walk, limit: int, cancel: threading.Event, budget: float | None = None) -> tuple[int, bool]:
+    """Consume the file walk `walk` (an iterator), stopping once more than `limit` files were seen,
+    on `cancel`, or after `budget` seconds. Returns (files counted, walk finished or limit exceeded).
+    A walk that returns (False) can be resumed by calling this again with the same iterator."""
+    n = 0
+    stop = None if budget is None else time.perf_counter() + budget
+    for _ in walk:
+        n += 1
+        if n > limit:
+            return n, True
+        if not n & 255:
+            if cancel.is_set():
+                return n, True
+            if stop is not None and time.perf_counter() > stop:
+                return n, False
+            time.sleep(0)                           # let the UI thread have the GIL
+    return n, True
+
+
 class MainWindow(QMainWindow):
+    # results -> model: one _drain() handles at most this long, then yields to the event loop
+    DRAIN_BUDGET = 0.008
+    DRAIN_CHUNK = 256
+    RESUME_DELAY_MS = 1500      # preload restarts this long after a search ends
+    PUBLISH_FREE = 1500         # up to this many rows the view is refreshed on every drain
+    PUBLISH_COST = 1e-5         # beyond it: at most once per (rows shown x this many seconds)
+    PRELOAD_QUICK = 0.05        # a folder whose file count is known within this long is decided synchronously
+    _gate_done = Signal(int, bool, int)
+
     def __init__(self, initial_root: str | None = None, settings: QSettings | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self.settings = settings if settings is not None else QSettings(APP_NAME, APP_NAME)
         self.cache_settings = load_cache_settings(self.settings)
+        self.max_preload_files = load_preload_limit(self.settings)
         self.cache = FileCache(**cache_kwargs(self.cache_settings))
         apply_worker_setting(self.cache_settings["workers"])      # before warm_pool() runs
-        self.preload_timer = QTimer(self)             # debounces folder edits
+        # Typing in the folder field never preloads; the field finishing (Enter / focus lost / completer)
+        # does, after this short coalescing delay. Browse, drop and startup preload at once.
+        self.preload_timer = QTimer(self)
         self.preload_timer.setSingleShot(True)
-        self.preload_timer.setInterval(400)
+        self.preload_timer.setInterval(300)
         self.preload_timer.timeout.connect(self._preload_now)
         self.cache_timer = QTimer(self)               # polls the cache status while it loads
-        self.cache_timer.setInterval(250)
+        self.cache_timer.setInterval(500)
+        self.search_cache = IdleAddCache(self.cache)
+        self._published_at = 0.0
+        self._preload_paused = False
+        self._preload_key = None                      # what the cache was last asked to load
+        self._gate_token = 0
+        self._gate_cancel = threading.Event()
+        self._preload_note = ""                       # why the current folder is not preloaded
+        self._gate_done.connect(self._on_gate)
+        if sys.getswitchinterval() > 0.002:           # the cache's loader threads must not starve the UI
+            sys.setswitchinterval(0.001)
         self.cache_timer.timeout.connect(self._poll_cache)
         self.search: Search | None = None
         self.pattern: re.Pattern[str] | None = None
@@ -1206,7 +1320,7 @@ class MainWindow(QMainWindow):
         self._restore(initial_root)
 
         self.pump = QTimer(self)
-        self.pump.setInterval(40)
+        self.pump.setInterval(20)
         self.pump.timeout.connect(self._drain)
 
     # layout --------------------------------------------------------------- #
@@ -1265,7 +1379,8 @@ class MainWindow(QMainWindow):
         self.folder.returnPressed.connect(self.start_search)
         self.folder.textChanged.connect(lambda: self._set_invalid(self.folder, False))
         self.folder.textChanged.connect(self._update_title)
-        self.folder.textChanged.connect(lambda: self.preload_timer.start())
+        self.folder.editingFinished.connect(self.preload_timer.start)
+        comp.activated.connect(lambda *_: self.preload_timer.start())
         s_row.addWidget(self.folder, 3)
         browse = QPushButton("Browse\u2026")
         browse.clicked.connect(self._browse)
@@ -1441,6 +1556,7 @@ class MainWindow(QMainWindow):
         if self.search:
             self.search.cancel()
         self.preload_timer.stop()
+        self._gate_cancel.set()
         self.cache_timer.stop()
         self.cache.close()          # saves to disk if there are unsaved changes
         shutdown_pool()
@@ -1487,13 +1603,100 @@ class MainWindow(QMainWindow):
         folder = os.path.expanduser(self.folder.text().strip().strip('"'))
         return os.path.abspath(folder) if folder and os.path.isdir(folder) else None
 
-    def _preload_now(self):
-        """Start caching the folder in the field (if it exists and preloading is on)."""
+    def _preload_now(self, force: bool = False):
+        """Start caching the folder in the field (if it exists, preloading is on, and it is not too big)."""
         self.preload_timer.stop()
         folder = self._current_folder()
-        if folder and self.cache_settings["enabled"] and self.cache_settings["preload"]:
-            self.cache.open_folder(folder, self._walk_options(folder, "x"))
+        if not (folder and self.cache_settings["enabled"] and self.cache_settings["preload"]):
+            self._gate_cancel.set()
+            self._preload_note = ""
+            self._poll_cache()
+            return
+        if self._searching():                         # never compete with a search; resumed when it ends
+            self._preload_paused = True
+            return
+        opts = self._walk_options(folder, "x")
+        key = (folder, opts.extensions, opts.filenames, frozenset(opts.excluded_dirs), self.max_preload_files)
+        if not force and key == self._preload_key:
+            return
+        self._preload_key = key
+        self._gate_cancel.set()                       # supersede an earlier folder check
+        self._gate_token += 1
+        self._preload_note = ""
+        if is_broad_folder(folder):
+            self._preload_note = "Not preloaded: too broad a folder \u2013 searches read from disk"
+            self._poll_cache()
+            return
+        # Count the files (bounded) before committing to load them. The count runs in a thread (a slow or
+        # network drive must not block the UI); a quick answer is awaited briefly and decided now, a slow
+        # one arrives through _gate_done.
+        limit = self.max_preload_files
+        cancel = self._gate_cancel = threading.Event()
+        token = self._gate_token
+        result: list = []
+
+        def work():
+            n, _ = count_files(engine.walk_files(opts, cancel), limit, cancel)
+            result.append(n)
+            if not cancel.is_set():
+                self._gate_done.emit(token, n <= limit, n)
+
+        t = threading.Thread(target=work, daemon=True, name="sift-gate")
+        t.start()
+        t.join(self.PRELOAD_QUICK)
+        if result:
+            self._gate_token += 1                     # the queued signal (if any) is now stale
+            self._gate(folder, opts, result[0], limit)
+            return
+        self._preload_note = "Checking folder size\u2026"
         self._poll_cache()
+
+    def _pause_preload(self):
+        """Stop a running preload so a search has the CPU (and the GIL) to itself: the cache's loader threads
+        and the search's walk otherwise starve the UI thread for seconds. What was loaded stays; the preload
+        is resumed (cheaply: only the missing files) when the search ends."""
+        if self.cache.status().state != "loading":
+            return
+        try:
+            cancel = getattr(self.cache, "cancel_preload", None)
+            if cancel is not None:
+                cancel()
+            else:
+                self.cache._cancel.set()
+        except Exception:
+            return
+        self._preload_paused = True
+
+    def _resume_preload(self):
+        """Once the UI has settled after a search: cache what it read, and resume a paused preload."""
+        if self._searching():
+            return
+        self.search_cache.flush()
+        if self._preload_paused:
+            self._preload_paused = False
+            self._preload_now(force=True)
+
+    def _searching(self) -> bool:
+        return self.search is not None and not self.search.done.is_set()
+
+    def _gate(self, folder, opts, n: int, limit: int):
+        if self._searching():
+            self._preload_paused = True
+            return
+        if n > limit:
+            self._preload_note = f"Not preloaded: more than {limit:,} files \u2013 searches read from disk"
+        else:
+            self._preload_note = ""
+            self.cache.open_folder(folder, opts)
+        self._poll_cache()
+
+    def _on_gate(self, token: int, ok: bool, n: int):
+        if token != self._gate_token:
+            return
+        folder = self._current_folder()
+        if folder is None:
+            return
+        self._gate(folder, self._walk_options(folder, "x"), 0 if ok else n, self.max_preload_files)
 
     def _poll_cache(self):
         st = self.cache.status()
@@ -1505,6 +1708,8 @@ class MainWindow(QMainWindow):
             text = f"Memory cache full ({format_size(st.memory_limit)}) \u2013 rest read from disk"
         else:
             text = f"Cached {st.files:,} files \u00b7 {format_size(st.bytes)} in memory"
+        if self._preload_note and st.state != "loading":
+            text = self._preload_note
         self.cache_label.setText(text)
         if st.state == "loading":
             if not self.cache_timer.isActive():
@@ -1513,9 +1718,11 @@ class MainWindow(QMainWindow):
             self.cache_timer.stop()
 
     def open_settings(self):
-        dlg = CacheSettingsDialog(self, self.cache, self.cache_settings)
+        dlg = CacheSettingsDialog(self, self.cache, self.cache_settings, self.max_preload_files)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
+        self.max_preload_files = dlg.max_files.value()
+        save_preload_limit(self.settings, self.max_preload_files)
         self.apply_cache_settings(dlg.values())
 
     def apply_cache_settings(self, values: dict):
@@ -1525,7 +1732,7 @@ class MainWindow(QMainWindow):
         if self.cache_settings["workers"] != old_workers:
             apply_worker_setting(self.cache_settings["workers"], warm=True)
         self.cache.configure(**cache_kwargs(self.cache_settings))
-        self._preload_now()
+        self._preload_now(force=True)
 
     def _choose_editor(self, i):
         self.editor_index = i
@@ -1571,7 +1778,7 @@ class MainWindow(QMainWindow):
 
         opts = self._walk_options(folder, query)
         try:
-            self.search = Search(opts, cache=self.cache)
+            self.search = Search(opts, cache=self.search_cache)
         except QueryError as e:
             self._set_invalid(self.query, True, str(e))
             return
@@ -1586,6 +1793,7 @@ class MainWindow(QMainWindow):
         self._set_preview_enabled(False)
         self._set_running(True)
         self.status.setText("Searching\u2026")
+        self._pause_preload()
         self.search.start()
         self.pump.start()
 
@@ -1596,36 +1804,54 @@ class MainWindow(QMainWindow):
         self.go.style().polish(self.go)
 
     def _drain(self):
+        """Move streamed results into the model, for at most DRAIN_BUDGET seconds; the rest waits for the next tick."""
         s = self.search
         if s is None:
             return
-        batch: list[FileResult] = []
-        finished = False
+        deadline = time.perf_counter() + self.DRAIN_BUDGET
         get = s.results.get_nowait
-        try:
-            for _ in range(2000):
-                r = get()
-                if r is None:
-                    finished = True
-                    break
-                batch.append(r)
-        except Exception:
-            pass
-
-        if batch:
-            first = self.model.rowCount() == 0
-            start = self.model.rowCount()
-            self.model.append(batch)
-            # Expand new files while the list is still small enough to read.
-            if self.model.total_hits < 5000:
-                for row in range(start, self.model.rowCount()):
-                    self.view.setExpanded(self.model.index(row, 0), True)
-            if first:
-                self._select_first()
+        finished = False
+        while not finished:
+            batch: list[FileResult] = []
+            try:
+                for _ in range(self.DRAIN_CHUNK):
+                    r = get()
+                    if r is None:
+                        finished = True
+                        break
+                    batch.append(r)
+            except Exception:
+                pass                                  # queue empty
+            if batch:
+                self.model.add_pending(batch)
+            if not batch or time.perf_counter() >= deadline:
+                break
+        self._publish(force=finished)
         self._update_summary(running=not finished)
         if finished:
             self.pump.stop()
             self._finish()
+
+    def _publish(self, force: bool = False):
+        """Show pending rows. The view's relayout costs time proportional to the rows already shown, so
+        the bigger the list the less often it is refreshed (<= ~1/4 of the time spent on it)."""
+        m = self.model
+        pending = len(m.files) - m.shown
+        if pending <= 0:
+            return
+        now = time.perf_counter()
+        if not force and m.shown >= self.PUBLISH_FREE and now - self._published_at < m.shown * self.PUBLISH_COST:
+            return
+        first = m.shown == 0
+        start = m.shown
+        m.publish()
+        self._published_at = time.perf_counter()
+        # Expand new files while the list is still small enough to read.
+        if m.total_hits < 5000:
+            for row in range(start, m.shown):
+                self.view.setExpanded(m.index(row, 0), True)
+        if first:
+            self._select_first()
 
     def _finish(self):
         st = self.search.stats
@@ -1640,12 +1866,15 @@ class MainWindow(QMainWindow):
                             + (f", {st.errors} unreadable" if st.errors else ""))
         self.timing.setText(f"{st.elapsed * 1000:,.0f} ms" if st.elapsed < 1 else f"{st.elapsed:,.2f} s")
         self._poll_cache()
+        # Not at once: the view is still laying out the finished list, and every model callback it makes
+        # has to win the GIL from the cache's loader threads.
+        QTimer.singleShot(self.RESUME_DELAY_MS, self._resume_preload)
         if self.model.rowCount() == 0:
             self.view.placeholder = "No matches." if not st.cancelled else "Stopped."
             self.view.viewport().update()
 
     def _update_summary(self, running: bool):
-        files, hits = self.model.rowCount(), self.model.total_hits
+        files, hits = len(self.model.files), self.model.total_hits
         if files == 0:
             self.summary.setText("Searching\u2026" if running else "No results")
         else:
