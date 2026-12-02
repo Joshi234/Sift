@@ -152,7 +152,8 @@ public sealed class FakePlatform : IPlatform
     public HashSet<string> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> OnPath { get; } = new(StringComparer.OrdinalIgnoreCase);
     public string? Env(string name) => Environment.TryGetValue(name, out var v) ? v : null;
-    public bool FileExists(string path) => Files.Contains(path);
+    // Detection builds paths with Path.Combine, which uses '/' when the tests run on Linux/macOS.
+    public bool FileExists(string path) => Files.Contains(IsWindows ? path.Replace('/', '\\') : path);
     public string? Which(string name) => OnPath.TryGetValue(name, out var v) ? v : null;
 }
 

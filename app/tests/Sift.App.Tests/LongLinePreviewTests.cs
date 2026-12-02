@@ -45,8 +45,8 @@ public class LongLinePreviewTests
     [AvaloniaFact]
     public void Selecting_a_hit_in_a_minified_json_file_does_not_freeze()
     {
-        const string root = @"C:\proj";
-        const string path = root + @"\data.json";
+        string root = TestPaths.P(@"C:\proj");
+        string path = TestPaths.In(root, "data.json");
         var h = new Harness();
         h.Files[path] = MinifiedJson(1_000_000);
         var w = new MainWindow();

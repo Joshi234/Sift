@@ -27,8 +27,8 @@ public sealed class Harness : IDisposable
         Directory.CreateDirectory(TempDir);
         Store = new SettingsStore(Path.Combine(TempDir, "settings.json"));
         Engine = new EngineClient(Launcher);
-        Dirs.Add(@"C:\proj");
-        Dirs.Add(@"C:\proj2");
+        Dirs.Add(TestPaths.P(@"C:\proj"));
+        Dirs.Add(TestPaths.P(@"C:\proj2"));
         Vm = new MainViewModel(Engine, Ui, Shell, Clipboard, Platform, useStore ? Store : null,
             readFile: p => Files.TryGetValue(p, out var t) ? new PreviewText(t, "") : new PreviewText(null, "Can't open file:\nmissing"),
             dirExists: p => Dirs.Contains(p.TrimEnd('\\')) || Dirs.Contains(p));

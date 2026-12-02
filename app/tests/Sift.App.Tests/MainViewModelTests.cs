@@ -8,13 +8,13 @@ namespace Sift.App.Tests;
 
 public class MainViewModelTests
 {
-    private const string Root = @"C:\proj";
+    private static readonly string Root = TestPaths.P(@"C:\proj");
 
-    private static Harness Started(string folder = Root, Action<Harness>? before = null)
+    private static Harness Started(string? folder = null, Action<Harness>? before = null)
     {
         var h = new Harness();
         before?.Invoke(h);
-        h.Vm.Initialize(folder);
+        h.Vm.Initialize(folder ?? Root);
         return h;
     }
 
@@ -37,7 +37,7 @@ public class MainViewModelTests
     }
 
     private static (string, int, (int, int, string, int[][])[]) F(string name, params (int line, string text)[] lines) =>
-        (Root + "\\" + name, lines.Length, lines.Select(l => Hit(l.line, l.text, 0, 3)).ToArray());
+        (TestPaths.In(Root, name), lines.Length, lines.Select(l => Hit(l.line, l.text, 0, 3)).ToArray());
 
     // ------------------------------------------------------------------ start up
 
@@ -88,7 +88,7 @@ public class MainViewModelTests
     public void Command_line_folder_wins_over_the_saved_one()
     {
         using var h = new Harness(useStore: true);
-        h.Store.Save(new AppSettings { Folder = @"C:\proj2" });
+        h.Store.Save(new AppSettings { Folder = TestPaths.P(@"C:\proj2") });
         h.Vm.Initialize(Root);
         Assert.Equal(Root, h.Vm.Folder);
         Assert.Equal(Root, h.WaitRequest("open_folder").GetProperty("root").GetString());
@@ -98,9 +98,9 @@ public class MainViewModelTests
     public void Saved_folder_is_used_when_there_is_no_argument()
     {
         using var h = new Harness(useStore: true);
-        h.Store.Save(new AppSettings { Folder = @"C:\proj2" });
+        h.Store.Save(new AppSettings { Folder = TestPaths.P(@"C:\proj2") });
         h.Vm.Initialize(null);
-        Assert.Equal(@"C:\proj2", h.WaitRequest("open_folder").GetProperty("root").GetString());
+        Assert.Equal(TestPaths.P(@"C:\proj2"), h.WaitRequest("open_folder").GetProperty("root").GetString());
     }
 
     [Fact]
@@ -131,8 +131,8 @@ public class MainViewModelTests
     public void Changing_the_folder_opens_the_new_one()
     {
         using var h = Started();
-        h.Vm.SetFolder(@"C:\proj2");
-        Assert.Equal(@"C:\proj2", h.WaitRequest("open_folder", 2).GetProperty("root").GetString());
+        h.Vm.SetFolder(TestPaths.P(@"C:\proj2"));
+        Assert.Equal(TestPaths.P(@"C:\proj2"), h.WaitRequest("open_folder", 2).GetProperty("root").GetString());
     }
 
     [Fact]
@@ -148,8 +148,8 @@ public class MainViewModelTests
     public void Typing_without_committing_sends_nothing()
     {
         using var h = Started(folder: "");
-        h.Vm.Folder = @"C:\pro";
-        h.Vm.Folder = @"C:\proj";
+        h.Vm.Folder = TestPaths.P(@"C:\pro");
+        h.Vm.Folder = TestPaths.P(@"C:\proj");
         Assert.Empty(h.Requests("open_folder"));
         h.Vm.CommitFolder();
         Assert.Single(h.Requests("open_folder"));
@@ -159,7 +159,7 @@ public class MainViewModelTests
     public void Nonexistent_folder_is_not_opened()
     {
         using var h = Started(folder: "");
-        h.Vm.Folder = @"C:\nope";
+        h.Vm.Folder = TestPaths.P(@"C:\nope");
         h.Vm.CommitFolder();
         Assert.Empty(h.Requests("open_folder"));
     }
@@ -193,6 +193,7 @@ public class MainViewModelTests
     public void Drive_roots_are_never_preloaded(string root)
     {
         using var h = new Harness();
+        root = TestPaths.P(root);
         h.Dirs.Add(root);
         h.Vm.Initialize(root);
         Assert.Empty(h.Requests("open_folder"));
@@ -248,7 +249,7 @@ public class MainViewModelTests
     {
         using var h = Started();
         int id = h.WaitRequest("open_folder").GetProperty("id").GetInt32();
-        Emit(h, Lines.Progress(id, @"C:\other", 1, 2), Lines.Progress(id, Root, 7, 9));
+        Emit(h, Lines.Progress(id, TestPaths.P(@"C:\other"), 1, 2), Lines.Progress(id, Root, 7, 9));
         Assert.True(h.PumpUntil(() => h.Vm.CacheText.Contains("7 / 9")));
     }
 
@@ -338,7 +339,7 @@ public class MainViewModelTests
     {
         using var h = Started();
         int id = Search(h);
-        var trunc = (Root + "\\big.cs", 4321, new[] { Hit(1, "abc", 0, 3) });
+        var trunc = (TestPaths.In(Root, "big.cs"), 4321, new[] { Hit(1, "abc", 0, 3) });
         Finish(h, id, trunc);
         Assert.Equal(4321, h.Vm.Results.Files[0].Matches);
         Assert.Single(h.Vm.Results.Files[0].Hits);
@@ -376,7 +377,7 @@ public class MainViewModelTests
         using var h = Started(folder: "");
         string? focus = null;
         h.Vm.FocusRequested += f => focus = f;
-        h.Vm.Folder = @"C:\does-not-exist";
+        h.Vm.Folder = TestPaths.P(@"C:\does-not-exist");
         h.Vm.Query = "x";
         h.Vm.StartSearch();
         Assert.True(h.Vm.FolderInvalid);
@@ -708,16 +709,16 @@ public class MainViewModelTests
     public void Selecting_a_row_loads_the_preview_with_matches_and_target()
     {
         using var h = Started();
-        h.Files[Root + "\\a.cs"] = "using System;\nclass Player { }\nvar p = new Player();\n";
+        h.Files[TestPaths.In(Root, "a.cs")] = "using System;\nclass Player { }\nvar p = new Player();\n";
         int id = Search(h);
-        var f = (Root + "\\a.cs", 2, new[]
+        var f = (TestPaths.In(Root, "a.cs"), 2, new[]
         {
             (2, 7, "class Player { }", new[] { new[] { 6, 12 } }),
             (3, 13, "var p = new Player();", new[] { new[] { 12, 18 } }),
         });
         Finish(h, id, f);
         Assert.True(h.PumpUntil(() => h.Vm.Preview.HasDocument));
-        Assert.Equal(h.Files[Root + "\\a.cs"], h.Vm.Preview.Text);
+        Assert.Equal(h.Files[TestPaths.In(Root, "a.cs")], h.Vm.Preview.Text);
         Assert.Equal(2, h.Vm.Preview.Matches.Count);
         Assert.Equal(new Services.LineSpan(2, 6, 6), h.Vm.Preview.Target);
         Assert.Equal("a.cs", h.Vm.Preview.HeaderPath);
@@ -743,9 +744,9 @@ public class MainViewModelTests
     public void Markdown_files_are_flagged_and_follow_the_rendered_toggle()
     {
         using var h = Started();
-        h.Files[Root + "\\README.md"] = "# Title\n\nhello world\n";
+        h.Files[TestPaths.In(Root, "README.md")] = "# Title\n\nhello world\n";
         int id = Search(h, "hello");
-        Finish(h, id, (Root + "\\README.md", 1, new[] { (3, 1, "hello world", new[] { new[] { 0, 5 } }) }));
+        Finish(h, id, (TestPaths.In(Root, "README.md"), 1, new[] { (3, 1, "hello world", new[] { new[] { 0, 5 } }) }));
         Assert.True(h.PumpUntil(() => h.Vm.Preview.HasDocument));
         Assert.True(h.Vm.Preview.IsMarkdown);
         Assert.True(h.Vm.Preview.RenderMarkdown);
@@ -759,7 +760,7 @@ public class MainViewModelTests
     public void Switching_between_hits_of_one_file_does_not_reload_the_document()
     {
         using var h = Started();
-        h.Files[Root + "\\a.cs"] = "x\ny\nz\n";
+        h.Files[TestPaths.In(Root, "a.cs")] = "x\ny\nz\n";
         int id = Search(h);
         Finish(h, id, F("a.cs", (1, "x"), (2, "y")));
         Assert.True(h.PumpUntil(() => h.Vm.Preview.HasDocument));
@@ -775,7 +776,7 @@ public class MainViewModelTests
     public void A_new_search_clears_the_preview()
     {
         using var h = Started();
-        h.Files[Root + "\\a.cs"] = "abc";
+        h.Files[TestPaths.In(Root, "a.cs")] = "abc";
         int id = Search(h);
         Finish(h, id, F("a.cs", (1, "abc")));
         Assert.True(h.PumpUntil(() => h.Vm.Preview.HasDocument));
@@ -798,7 +799,7 @@ public class MainViewModelTests
         h.Vm.OpenSelected();
         var run = Assert.Single(h.Shell.Runs);
         Assert.Equal(@"C:\vs\Code.exe", run.FileName);
-        Assert.Equal(new[] { "-g", Root + @"\a.cs:5:1" }, run.Args);
+        Assert.Equal(new[] { "-g", TestPaths.In(Root, "a.cs") + ":5:1" }, run.Args);
         Assert.Equal("Opened in VS Code", h.Vm.StatusText);
         Assert.Equal("Open in VS Code", h.Vm.OpenButtonText);
     }
@@ -808,7 +809,7 @@ public class MainViewModelTests
     {
         using var h = ThreeFiles(out _);
         h.Vm.OpenSelected();
-        Assert.Equal(new[] { Root + @"\a.cs" }, h.Shell.Opened);
+        Assert.Equal(new[] { TestPaths.In(Root, "a.cs") }, h.Shell.Opened);
         Assert.Equal("Opened", h.Vm.StatusText);
         Assert.Equal("Open", h.Vm.OpenButtonText);
     }
@@ -821,7 +822,7 @@ public class MainViewModelTests
         h.Vm.ChooseEditor(VsCode);
         h.Vm.SelectedRow = h.Vm.Results.Files[2].HeaderRow;
         h.Vm.OpenSelected();
-        Assert.Equal(Root + @"\c.cs:7:1", h.Shell.Runs[0].Args[1]);
+        Assert.Equal(TestPaths.In(Root, "c.cs") + ":7:1", h.Shell.Runs[0].Args[1]);
     }
 
     [Fact]
@@ -853,9 +854,9 @@ public class MainViewModelTests
         _ = h.Vm.CopyRelativePath(row);
         _ = h.Vm.CopyPathLine(row);
         _ = h.Vm.CopyLine(row);
-        Assert.Equal(new[] { Root + @"\b.cs" }, h.Shell.Opened);
-        Assert.Equal(new[] { Root + @"\b.cs" }, h.Shell.Revealed);
-        Assert.Equal(new[] { Root + @"\b.cs", "b.cs", Root + @"\b.cs:2", "bbb" }, h.Clipboard.Texts);
+        Assert.Equal(new[] { TestPaths.In(Root, "b.cs") }, h.Shell.Opened);
+        Assert.Equal(new[] { TestPaths.In(Root, "b.cs") }, h.Shell.Revealed);
+        Assert.Equal(new[] { TestPaths.In(Root, "b.cs"), "b.cs", TestPaths.In(Root, "b.cs") + ":2", "bbb" }, h.Clipboard.Texts);
     }
 
     [Fact]
@@ -873,7 +874,7 @@ public class MainViewModelTests
     {
         using var h = ThreeFiles(out _);
         h.Vm.RevealSelectedCommand.Execute(null);
-        Assert.Equal(new[] { Root + @"\a.cs" }, h.Shell.Revealed);
+        Assert.Equal(new[] { TestPaths.In(Root, "a.cs") }, h.Shell.Revealed);
     }
 
     // ------------------------------------------------------------------ toggles, titles, focus
@@ -908,13 +909,20 @@ public class MainViewModelTests
     [Theory]
     [InlineData(@"C:\proj", "proj \u2013 Sift")]
     [InlineData(@"C:\proj\", "proj \u2013 Sift")]
-    [InlineData(@"C:\", "C: \u2013 Sift")]
     [InlineData("", "Sift")]
     public void Window_title_shows_the_folder_name(string folder, string expected)
     {
         using var h = Started(folder: "");
-        h.Vm.Folder = folder;
+        h.Vm.Folder = folder.Length > 0 ? TestPaths.P(folder) : folder;
         Assert.Equal(expected, h.Vm.WindowTitle);
+    }
+
+    [WindowsFact]
+    public void Window_title_of_a_drive_root_is_the_drive()
+    {
+        using var h = Started(folder: "");
+        h.Vm.Folder = @"C:\";
+        Assert.Equal("C: \u2013 Sift", h.Vm.WindowTitle);
     }
 
     // ------------------------------------------------------------------ settings

@@ -20,13 +20,13 @@ public static class TestAppBuilder
 
 public class UiTests
 {
-    private const string Root = @"C:\proj";
+    private static readonly string Root = TestPaths.P(@"C:\proj");
 
     private static (MainWindow w, Harness h) Open()
     {
         var h = new Harness();
-        h.Files[Root + @"\a.py"] = "import os\ndef main():\n    return 1\n";
-        h.Files[Root + @"\README.md"] = "# Title\n\nSome **bold** text with main in it.\n\n- [x] done\n";
+        h.Files[TestPaths.In(Root, "a.py")] = "import os\ndef main():\n    return 1\n";
+        h.Files[TestPaths.In(Root, "README.md")] = "# Title\n\nSome **bold** text with main in it.\n\n- [x] done\n";
         var w = new MainWindow();
         w.Attach(h.Vm, Root);
         w.Show();
@@ -42,8 +42,8 @@ public class UiTests
         {
             Lines.Files(id, new (string, int, (int, int, string, int[][])[])[]
             {
-                (Root + @"\a.py", 1, new[] { (2, 5, "def main():", new[] { new[] { 4, 8 } }) }),
-                (Root + @"\README.md", 1, new[] { (3, 36, "Some **bold** text with main in it.", new[] { new[] { 28, 32 } }) }),
+                (TestPaths.In(Root, "a.py"), 1, new[] { (2, 5, "def main():", new[] { new[] { 4, 8 } }) }),
+                (TestPaths.In(Root, "README.md"), 1, new[] { (3, 36, "Some **bold** text with main in it.", new[] { new[] { 28, 32 } }) }),
             }),
             Lines.Done(id, 2, 2, 2),
         });

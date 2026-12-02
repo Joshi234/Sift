@@ -551,7 +551,7 @@ public class FolderRulesTests
         Directory.Delete(dir, true);
     }
 
-    [Fact]
+    [WindowsFact]
     public void FromArgs_joins_unquoted_paths_with_spaces()
     {
         var existing = new HashSet<string> { @"C:\my code\game" };
@@ -559,7 +559,7 @@ public class FolderRulesTests
         Assert.Equal(@"C:\my code\game", r);
     }
 
-    [Fact]
+    [WindowsFact]
     public void FromArgs_repairs_a_drive_root_mangled_by_the_command_line()
     {
         var r = FolderRules.FromArgs(new[] { "C:\"" }, p => p == @"C:\", _ => false);
