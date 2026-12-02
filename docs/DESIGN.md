@@ -177,6 +177,18 @@ Events (engine → frontend). Every event names the request `id` it belongs to
 * Unknown commands → `{"id":N,"ev":"error","kind":"protocol","message":...}`.
 * stdout carries only protocol lines; logs go to stderr.
 
+> **Implementation notes (Rust engine, additive; no field or event renamed).**
+> * `done` carries extra fields `stale`, `walked`, `disk_files`; `status` carries extra `loading`.
+> * A search that fails for a non-query reason (I/O) emits `error` (kind `io`) followed by `done`;
+>   a query error emits `error` (kind `query`) and no `done`, as specified.
+> * `cancel`, `configure`, `clear_cache`, `shutdown` and `open_folder` with the cache disabled reply `ok`
+>   (`cancel` of a running search is silent).
+> * The background update after a search emits unsolicited `index_progress` / `index_ready` with `id` null.
+> * File-type matching takes the extension after the last `.`, so `.gitignore` matches `gitignore`.
+> * Case-insensitive literals with an ASCII query use ASCII folding; non-ASCII ones use Unicode folding.
+> * Whole word: neighbours must be non-word characters (`regex_syntax::is_word_character`).
+> * Details of the file format, caching and measured numbers: `docs/INDEX_FORMAT.md`.
+
 ## 4. Repository layout
 
 ```

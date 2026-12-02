@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 91c48295ee98366c7d843dab15bc78d1b4ec16b48936a0d8ccd0020222e9c578 # shrinks to tree = [("a.rs", "")], qs = [Q { kind: 2, a: 236576544457527134, b: 0, case: false, word: false, free: "_" }], chunk = 24, edits = (2910, ",123hello  \t\n\n日本abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzFindThing(42)y1fooxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxfoobarxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\n\nFoo->foo.bar(Éfoo.bar(foo.bar(.(fooabFoo日本  é123123xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxfoobarxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxbabar\ncaf.foo.bar(foo_bar\nx", "fooBaré\n\nfoo_barba::\nfoo\néabkK(y1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxfoobarxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxFind12(fooBar-FOOab\nHello123fooBar\n\nxHELLO worldFOO\n Foo.abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz a_by1\nfoo.bar(\noo->foo_barFind12(FOO{.\n\n123→\r\n→-.")
