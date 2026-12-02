@@ -1823,17 +1823,23 @@ def test_lookups_from_threads_during_preload_never_see_torn_data():
                             if bytes(shm.buf[off:off + n]) != files[os.path.relpath(path, root).replace("\\", "/")]:
                                 errors.append(path)
                                 return
+                        # Yield between passes like a real search does. Three
+                        # threads spinning on lookup() without ever releasing
+                        # the GIL starve the loader on Python 3.10.
+                        time.sleep(0.001)
                 except Exception as e:                      # pragma: no cover
                     errors.append(repr(e))
 
-            ts = [threading.Thread(target=reader) for _ in range(3)]
+            ts = [threading.Thread(target=reader, daemon=True) for _ in range(3)]
             for t in ts:
                 t.start()
-            c.open_folder(root, preload_opts(root))
-            assert c.wait_idle(60)
-            stop.set()
-            for t in ts:
-                t.join()
+            try:
+                c.open_folder(root, preload_opts(root))
+                assert c.wait_idle(60), c.status()
+            finally:
+                stop.set()                                  # never leave spinning threads behind
+                for t in ts:
+                    t.join()
             assert not errors, errors[:3]
             assert c.status().files == 600
 
