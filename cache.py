@@ -130,14 +130,11 @@ def attach_segment(name: str) -> shared_memory.SharedMemory:
         # track=False: the owner is responsible for the segment, a worker that
         # exits must not make the resource tracker unlink it.
         return shared_memory.SharedMemory(name=name, track=False)
-    shm = shared_memory.SharedMemory(name=name)
-    if os.name == "posix":
-        try:
-            from multiprocessing import resource_tracker
-            resource_tracker.unregister(shm._name, "shared_memory")
-        except Exception:
-            pass
-    return shm
+    # Python < 3.13 registers every attach with the resource tracker. Do NOT unregister: workers
+    # started by multiprocessing share the owner's tracker, so unregistering here would remove the
+    # owner's own registration and make its later unlink() fail with a KeyError. A duplicate
+    # register is a no-op in the shared tracker.
+    return shared_memory.SharedMemory(name=name)
 
 
 def detach_segment(shm) -> None:
@@ -1071,8 +1068,8 @@ class FileCache:
         for path, size, _mtime in need:
             loc = store.reserve(size)
             if loc is None:
-                break                             # memory limit: the rest is read from disk when searched
-            slots[path] = loc
+                continue                          # doesn't fit (sets store.full); smaller files may still
+            slots[path] = loc                     # fit, the rest is read from disk when searched
         groups = {b: [f for f in fs if f[0] in slots] for b, fs in groups.items()}
         groups = {b: fs for b, fs in groups.items() if fs}
         from_disk = [f for f in from_disk if f[0] in slots]

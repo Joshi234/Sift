@@ -240,6 +240,11 @@ def mutate_index(raw, fn):
     return raw[:io] + new + cache._FOOTER.pack(do, dl, io, len(new), m)
 
 
+def read_bytes(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
 def write_bytes(path, data):
     with open(path, "wb") as fh:
         fh.write(data)
@@ -277,17 +282,17 @@ def packs_in(d):
 
 def test_default_cache_dir_linux():
     with patched(cache, _WINDOWS=False), patched(sys, platform="linux"):
-        with patched_env(XDG_CACHE_HOME="/xdg/cache", HOME="/home/u"):
+        with patched_env(XDG_CACHE_HOME="/xdg/cache", HOME="/home/u", USERPROFILE="/home/u"):
             assert cache.default_cache_dir() == os.path.join("/xdg/cache", "sift")
-        with patched_env(XDG_CACHE_HOME=None, HOME="/home/u"):
+        with patched_env(XDG_CACHE_HOME=None, HOME="/home/u", USERPROFILE="/home/u"):
             assert cache.default_cache_dir() == os.path.join("/home/u", ".cache", "sift")
-        with patched_env(XDG_CACHE_HOME="", HOME="/home/u"):
+        with patched_env(XDG_CACHE_HOME="", HOME="/home/u", USERPROFILE="/home/u"):
             assert cache.default_cache_dir() == os.path.join("/home/u", ".cache", "sift")
 
 
 def test_default_cache_dir_macos():
     with patched(cache, _WINDOWS=False), patched(sys, platform="darwin"):
-        with patched_env(HOME="/Users/u", XDG_CACHE_HOME="/ignored"):
+        with patched_env(HOME="/Users/u", USERPROFILE="/Users/u", XDG_CACHE_HOME="/ignored"):
             assert cache.default_cache_dir() == os.path.join("/Users/u", "Library", "Caches", "Sift")
 
 
@@ -317,7 +322,8 @@ def test_pack_path_stable_and_distinct():
 
 def test_pack_path_case_insensitive_with_windows_normcase():
     with tmp() as d:
-        assert pack_path(d, "/Some/Root") != pack_path(d, "/some/root")      # POSIX: case matters
+        if os.path.normcase("A") == "A":                                     # POSIX: case matters
+            assert pack_path(d, "/Some/Root") != pack_path(d, "/some/root")
         with patched(os.path, normcase=ntpath.normcase):
             assert pack_path(d, "/Some/Root") == pack_path(d, "/some/ROOT")
             assert pack_path(d, "/Some/Root") != pack_path(d, "/some/other")
@@ -681,7 +687,7 @@ def test_pack_index_fields():
     with tmp() as d:
         path = os.path.join(d, "p" + PACK_EXT)
         write_pack(path, "/my/root", entries, lambda r: r, level=3)
-        raw = open(path, "rb").read()
+        raw = read_bytes(path)
         assert raw[:8] == b"SIFTPACK" and struct.unpack_from("<I", raw, 8)[0] == 1
         assert raw[-8:] == b"SIFTPACK"
         pack = read_pack(path)
@@ -729,7 +735,7 @@ def test_pack_corrupt_header_variants():
     with tmp() as d:
         good = os.path.join(d, "good" + PACK_EXT)
         write_test_pack(good, files)
-        raw = open(good, "rb").read()
+        raw = read_bytes(good)
         bad = os.path.join(d, "bad" + PACK_EXT)
 
         write_bytes(bad, b"XIFTPACK" + raw[8:])
@@ -764,7 +770,7 @@ def test_pack_corrupt_flipped_byte_in_block():
     with tmp() as d:
         path = os.path.join(d, "p" + PACK_EXT)
         write_test_pack(path, files)
-        raw = bytearray(open(path, "rb").read())
+        raw = bytearray(read_bytes(path))
         pack = read_pack(path)
         off, clen, _ = pack.blocks[1]
         raw[off + clen // 2] ^= 0xFF
@@ -793,7 +799,7 @@ def test_pack_corrupt_bad_offsets_and_index():
     with tmp() as d:
         good = os.path.join(d, "good" + PACK_EXT)
         write_test_pack(good, files)
-        raw = open(good, "rb").read()
+        raw = read_bytes(good)
         total = len(raw)
         do, dl, io, il, m = cache._FOOTER.unpack_from(raw, total - cache._FOOTER.size)
         bad = os.path.join(d, "bad" + PACK_EXT)
@@ -942,7 +948,7 @@ def test_pack_write_is_atomic():
         path = os.path.join(d, "sub", "p" + PACK_EXT)       # directory is created on demand
         write_test_pack(path, files)
         assert os.listdir(os.path.dirname(path)) == [os.path.basename(path)]
-        before = open(path, "rb").read()
+        before = read_bytes(path)
         calls = [0]
 
         def exploding(ref):
@@ -956,7 +962,7 @@ def test_pack_write_is_atomic():
             raise AssertionError("expected RuntimeError")
         except RuntimeError:
             pass
-        assert open(path, "rb").read() == before            # old pack untouched
+        assert read_bytes(path) == before            # old pack untouched
         assert os.listdir(os.path.dirname(path)) == [os.path.basename(path)]    # no .tmp left behind
 
 
@@ -1074,7 +1080,7 @@ def test_preload_from_disk():
             for path, size, mtime in expected:
                 loc = c.lookup(path, size, mtime)
                 assert loc is not None and loc[0] == path and loc[3] == size
-                assert cached_bytes(c, path) == open(path, "rb").read()
+                assert cached_bytes(c, path) == read_bytes(path)
             assert c.lookup(os.path.join(root, "image.png"), 5, 1) is None       # skipped by the walker
             assert packs_in(os.path.join(d, "cache")) == [os.path.basename(pack_path(os.path.join(d, "cache"), root))]
             assert st.pack_bytes == c.disk_usage() > 0
@@ -1118,7 +1124,7 @@ def test_preload_from_pack():
             st = load(c2, root)
             assert st.from_pack == n and st.from_disk == 0 and st.files == n and st.error is None
             for path, size, mtime in walk_list(preload_opts(root)):
-                assert cached_bytes(c2, path) == open(path, "rb").read()
+                assert cached_bytes(c2, path) == read_bytes(path)
             assert c2.status().pack_bytes > 0
 
 
@@ -1370,8 +1376,8 @@ def test_small_memory_limit_partial_cache():
         limit = 6000                                       # minified.js (10 KB) can never fit
         with filecache(os.path.join(d, "c"), memory_limit=limit) as c:
             st = load(c, root)
-            assert st.full and st.memory_limit == limit and 0 < st.bytes <= limit < total
-            assert 0 < st.files < len(walk_list(preload_opts(root)))
+            assert st.full and st.memory_limit == limit and 0 < st.bytes <= limit < total, (st, total)
+            assert 0 < st.files < len(walk_list(preload_opts(root))), st
             for query, kw in list(_option_cases())[::7]:
                 plain, ps = search_plain(opts_for(root, query, **kw))
                 got, gs = search_blocking(opts_for(root, query, **kw), executor=proc_pool(), cache=c)
@@ -1386,6 +1392,28 @@ def test_small_memory_limit_partial_cache():
             load(c2, root)
             res, _ = search_blocking(opts_for(root), executor=thread_pool(), cache=c2)
             assert res == search_plain(opts_for(root))[0]
+
+
+def test_small_memory_limit_independent_of_walk_order():
+    """Files that do not fit are skipped; smaller ones after them are still cached."""
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        os.makedirs(root)
+        make_tree(root)
+        real = engine.walk_files
+        for order in ("biggest_first", "smallest_first"):
+            def ordered(opts, cancel=None, _o=order):
+                items = sorted(real(opts, cancel), key=lambda t: t[1], reverse=(_o == "biggest_first"))
+                yield from items
+            with patched(engine, walk_files=ordered), filecache(os.path.join(d, "c_" + order),
+                                                               memory_limit=6000) as c:
+                st = load(c, root)
+                assert st.full and 0 < st.bytes <= 6000 and 0 < st.files, (order, st)
+                big = os.path.join(root, "minified.js")
+                assert cached_bytes(c, big) is None
+                res, s = search_blocking(opts_for(root), executor=thread_pool(), cache=c)
+                assert res == search_plain(opts_for(root))[0]
+                assert 0 < s.files_cached < s.files_scanned, (order, s)
 
 
 def test_memory_limit_zero_caches_nothing():
@@ -1459,8 +1487,8 @@ def test_configure_lowering_memory_limit_drops_memory():
             c.configure(memory_limit=6000)
             assert c.wait_idle(30)
             st = c.status()
-            assert st.memory_limit == 6000 and st.full and 0 < st.files < full.files
-            assert st.bytes <= 6000
+            assert st.memory_limit == 6000 and st.full and 0 < st.files < full.files, (st, full)
+            assert st.bytes <= 6000, st
             assert not set(segs) & set(c.live_segments())
             for name in segs:
                 assert not segment_exists(name)
@@ -1516,11 +1544,11 @@ def test_persist_false_ignores_existing_pack():
         cd = os.path.join(d, "c")
         with filecache(cd) as c:
             load(c, root)
-        before = open(pack_path(cd, root), "rb").read()
+        before = read_bytes(pack_path(cd, root))
         with filecache(cd, persist=False) as c:
             st = load(c, root)
             assert st.from_pack == 0 and st.from_disk == 1
-        assert open(pack_path(cd, root), "rb").read() == before
+        assert read_bytes(pack_path(cd, root)) == before
 
 
 def test_disk_limit_pack_too_big_not_written():
@@ -1587,7 +1615,7 @@ def test_corrupt_pack_is_recovered_whole_file():
         with filecache(cd) as c:
             n = load(c, root).files
         pf = pack_path(cd, root)
-        good = open(pf, "rb").read()
+        good = read_bytes(pf)
         for damaged in (b"this is not a pack", good[:len(good) // 2], b"X" + good[1:], b""):
             write_bytes(pf, damaged)
             with filecache(cd) as c:
@@ -1610,7 +1638,7 @@ def test_corrupt_pack_block_is_recovered():
         with filecache(cd) as c:
             n = load(c, root).files
         pf = pack_path(cd, root)
-        raw = bytearray(open(pf, "rb").read())
+        raw = bytearray(read_bytes(pf))
         p = read_pack(pf)
         off, clen, _ = p.blocks[2]
         raw[off + clen // 2] ^= 0xFF
@@ -1926,7 +1954,7 @@ def test_compression_levels():
                 assert st.error is None
             p = read_pack(pack_path(cd, root))
             assert p.level == level
-            verify_pack(p, {os.path.relpath(pp, root).replace("\\", "/"): open(pp, "rb").read()
+            verify_pack(p, {os.path.relpath(pp, root).replace("\\", "/"): read_bytes(pp)
                             for pp, _s, _m in walk_list(preload_opts(root))})
             sizes[level] = os.path.getsize(pack_path(cd, root))
         assert sizes[9] <= sizes[1]
@@ -1937,6 +1965,8 @@ def test_pack_roundtrip_through_filecache_is_lossless():
         root = os.path.join(d, "p")
         files = {k: v for k, v in tricky_files().items() if len(v) and "huge" not in k and "tiny/" not in k}
         files = {k: v for k, v in files.items() if not k.endswith(".bin")}
+        if os.name == "nt":                                  # names Windows cannot create
+            files = {k: v for k, v in files.items() if not any(ch in k for ch in '<>:"\\|?*')}
         write_files(root, files)
         cd = os.path.join(d, "c")
         with filecache(cd) as c:
@@ -1945,7 +1975,7 @@ def test_pack_roundtrip_through_filecache_is_lossless():
             st = load(c, root, opts_for(root, extensions=None))
             assert st.from_disk == 0 and st.from_pack > 0
             for path, _s, _m in walk_list(opts_for(root, extensions=None)):
-                assert cached_bytes(c, path) == open(path, "rb").read(), path
+                assert cached_bytes(c, path) == read_bytes(path), path
 
 
 def test_status_error_reset_on_new_open():
