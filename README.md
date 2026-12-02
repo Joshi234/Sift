@@ -54,6 +54,16 @@ You can also drag a folder onto the window.
 
 **Markdown** (`.md`, `.markdown`, `.mdx`) opens rendered. The rendering supports headings, lists, task lists, tables, block quotes, images (relative paths work), links (web links open in your browser), and fenced code blocks highlighted by language. Search matches are highlighted on the rendered page, and selecting a result scrolls to that match. Use **Preview / Source** in the preview header to switch views; Sift remembers which one you used.
 
+## File cache
+
+Most of a search's time goes into opening and reading files. Sift therefore keeps the files of the folder you're working in **in memory**, and loads them the moment the folder is opened, while you're still typing the query.
+
+* **In memory.** File contents live in shared memory that every search process reads directly, so a search never opens those files. Each file's size and last-edit time are checked on every search. A file that changed since it was cached is read from disk, and the cache then picks up the new version. New files are added after the search that found them. Files beyond the memory limit (default **2 GB**) are read from disk, as before.
+* **Saved between sessions.** The cache is written to disk in compressed form (lossless), so reopening a folder later doesn't have to read thousands of files again. Files are packed into 64 KB deflate blocks, grouped by file type. A dictionary trained on the project's own most frequent lines and identifiers primes the compressor; Sift keeps it only if it actually makes the cache smaller. On CPython's standard library (106 MB of source) the cache is about 20 MB, and loading it takes 0.25 s, against 1.9 s for reading the files themselves.
+* **Bounded on disk.** Caches are stored in one fixed folder: `%LOCALAPPDATA%\Sift\Cache` on Windows, `~/Library/Caches/Sift` on macOS, `~/.cache/sift` on Linux. Each folder you search gets one cache file. When the total exceeds the limit (default **1 GB**), the least recently used ones are deleted.
+
+**Settings** (the gear button, or **Ctrl+,**) turn the cache on or off, choose whether to preload when a folder is opened, and set the memory limit, the cache folder, the disk limit and the compression level. They also show current usage and let you clear the disk cache. **Search processes** sets how many worker processes run searches; *Auto* uses every core available to Sift.
+
 ## Command line
 
 When run from source, the search engine is also available as a grep-style tool:
@@ -62,6 +72,7 @@ When run from source, the search engine is also available as a grep-style tool:
 python sift.py --cli D:\code\MyGame "PlayerController" -i cs
 python sift.py --cli . "TODO|FIXME" -r          # regex
 python sift.py --cli . "Load" -c -w             # case-sensitive, whole word
+python sift.py --cli . "Load" --cache           # load / build the saved file cache first
 ```
 
 ## Performance
@@ -71,7 +82,7 @@ Searching is built to stay fast on large trees:
 * **Folders are pruned during the walk.** `node_modules`, `.git`, `bin/obj` and the like are never entered. Extension and size checks use the metadata `os.scandir` already returned, so they cost no extra disk calls.
 * **A bytes-level prefilter runs before decoding.** Each file is read as raw bytes and checked with a C-speed substring test. Most files don't contain the query and are rejected without being decoded or split into lines. Regex queries get the same benefit when the pattern contains a fixed literal (e.g. `Find\w+\(` prefilters on `Find`).
 * **Line numbers are computed only where matches are.** The pattern runs once over the whole file, and line numbers come from match offsets. Files are never split into a list of lines.
-* **Real parallelism.** Files are scanned in batches by a pool of worker *processes*, one per CPU core, so the work isn't serialized by Python's GIL. The pool starts while you're typing your first query and is reused by every search after it.
+* **Real parallelism.** Files are scanned in batches by a pool of worker *processes*, one for every core Sift may use, so the work isn't serialized by Python's GIL. The pool starts while you're typing your first query and is reused by every search after it.
 * **Bounded results.** Sift shows up to 1,000 lines per file and about 50,000 lines in total. Past that, every match is still counted exactly and every matching file is still listed, but the extra lines aren't built. A query matching a million lines finishes in about a second.
 * **Lazy highlighting.** Only the lines on screen are colored, as they scroll into view. A 50,000-line file opens in about 0.1 s instead of 0.6 s. Jumping deep into it costs one quick pass to find where comments and strings start and end.
 * **A UI that doesn't block.** Results stream in batches into a custom Qt model that allocates nothing per row. The preview pane is a native Qt text view that can handle multi-megabyte files.
@@ -103,6 +114,10 @@ This creates a virtual environment, installs PySide6, Markdown and PyInstaller, 
 
 The PyInstaller settings are in `sift.spec`; set `SIFT_MODE=onedir` for the folder build. The installer script is `installer/sift.nsi`.
 
+On Linux or macOS, `./build.sh` does the same (`--test-only` stops after the tests, `--no-venv` uses the current Python). `python tools/run_tests.py` runs every test file.
+
+**GitHub Actions:** the tests run on every push and pull request (Windows, Linux and macOS; Python 3.10 and 3.13). Builds and releases only run when started by hand: *Actions → Build → Run workflow*, or `gh workflow run build.yml`. Each run builds Windows (portable exe and installer) and Linux, then publishes a release whose notes are the commit messages since the previous release.
+
 To regenerate the icon after changing `make_icon()` in `gui.py`, run `python tools/make_icon.py`. For the installer's wizard images, run `python tools/make_installer_art.py`.
 
 ## Project layout
@@ -110,13 +125,16 @@ To regenerate the icon after changing `make_icon()` in `gui.py`, run `python too
 ```
 sift.py            entry point (kept tiny: worker processes re-import it)
 engine.py          search engine: walking, filtering, matching. No dependencies.
+cache.py           file cache: shared memory, compressed on-disk packs, trained dictionary
 gui.py             Qt interface
 highlight.py       syntax highlighting: lexers + One Dark Pro colors + lazy Qt highlighter
 mdrender.py        Markdown to HTML for the rendered preview
-tests/             python tests/test_engine.py  and  python tests/test_highlight.py
+tests/             engine, cache, highlighting and settings tests (python tools/run_tests.py)
 sift.spec          PyInstaller build config
 build.bat          one-step Windows build
+build.sh           one-step Linux / macOS build
+.github/workflows/ CI: tests on every push, manual builds + releases
 assets/            icon + exe version metadata
 installer/         NSIS installer script + wizard images
-tools/             make_icon.py, make_installer_art.py
+tools/             make_icon.py, make_installer_art.py, run_tests.py
 ```
