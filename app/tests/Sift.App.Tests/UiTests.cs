@@ -90,7 +90,7 @@ public class UiTests
             // select the markdown file's hit row
             var row = h.Vm.Results.Rows.First(r => !r.IsFile && r.File.Name == "README.md");
             h.Vm.SelectedRow = row;
-            Assert.True(h.PumpUntil(() => h.Vm.Preview.Text is not null));
+            Assert.True(h.PumpUntil(() => h.Vm.Preview.Path == row.File.Path && h.Vm.Preview.Text is not null));
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             Assert.True(md.IsVisible);
             Assert.False(ed.IsVisible);

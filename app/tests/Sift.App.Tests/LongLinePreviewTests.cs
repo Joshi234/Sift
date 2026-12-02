@@ -68,7 +68,7 @@ public class LongLinePreviewTests
             Assert.True(h.PumpUntil(() => !h.Vm.IsSearching));
             var sw = Stopwatch.StartNew();
             h.Vm.SelectedRow = h.Vm.Results.Rows.First(r => !r.IsFile);
-            Assert.True(h.PumpUntil(() => h.Vm.Preview.Text is not null, 30000));
+            Assert.True(h.PumpUntil(() => h.Vm.Preview.Path == path && h.Vm.Preview.Text is not null, 30000));
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             w.CaptureRenderedFrame();
             // Unbounded coloring took well over a minute at this size; generous bound for slow CI.
