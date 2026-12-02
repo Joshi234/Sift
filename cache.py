@@ -33,6 +33,12 @@ there. Design, and why:
     segments are still live. Retired segments are only released once no
     search is running, so a search never loses a segment under its feet.
 
+  * A second index groups the entries by directory, and the cache remembers
+    every directory the preload walked (even those with nothing cached). A
+    search hands whole directories to its workers; they validate the files they
+    list against `snapshot_dirs()` instead of the main process doing a
+    `lookup()` per file.
+
 One background thread owns all mutation (preload, adding files, saving), which
 keeps the locking trivial: `lookup()` only takes the index lock.
 """
@@ -621,6 +627,10 @@ class FileCache:
 
         self._lock = threading.Lock()           # guards _index, _store, _retired, _active
         self._index: dict[str, tuple] = {}      # key -> (size, mtime_ns, segment, off, n, path)
+        self._by_dir: dict[str, dict[str, tuple]] = {}   # normcased dir -> {normcased name: (size, mtime_ns, segment, off, n)}
+        self._dirs: dict[str, str] = {}         # normcased dir -> dir as walked (every dir the preload saw, in walk order)
+        self._version = 0                       # bumped on every change of the three above
+        self._snap: tuple | None = None         # (version, dirs, by_dir) copy handed to searches
         self._store: MemoryStore | None = None
         self._retired: list[MemoryStore] = []
         self._active = 0                        # searches (and saves) using segments
@@ -685,6 +695,32 @@ class FileCache:
             return path, e[2], e[3], e[4]
         return None
 
+    def snapshot_dirs(self, root: str) -> tuple[list[str], dict]:
+        """What a directory-level search needs, as an immutable copy.
+
+        Returns ``(dirs, by_dir)``. `by_dir` maps a normcased directory path to
+        ``{normcased name: (size, mtime_ns, segment, offset, length)}``: the
+        files cached there. `dirs` lists every directory the cache's root
+        contains, in walk order, to start a search from; it is empty when the
+        cache's root does not cover `root` (a search of some other tree must
+        discover its directories itself). The copy is rebuilt only after the
+        cache changed, so calling this once per search is cheap.
+        """
+        with self._lock:
+            snap = self._snap
+            if snap is None or snap[0] != self._version:
+                snap = self._snap = (self._version, list(self._dirs.values()),
+                                     {d: dict(m) for d, m in self._by_dir.items()})
+            rk = self._root_key
+        _v, dirs, by_dir = snap
+        if rk is None:
+            return [], by_dir
+        want = _root_key(root)
+        sep = os.sep
+        if want != rk and not want.startswith(rk if rk.endswith(sep) else rk + sep):
+            return [], by_dir
+        return dirs, by_dir
+
     def live_segments(self) -> tuple[str, ...]:
         with self._lock:
             return self._store.names() if self._store is not None else ()
@@ -714,6 +750,9 @@ class FileCache:
                 self._retired.append(self._store)
             self._store = None
             self._index = {}
+            self._by_dir = {}
+            self._dirs = {}
+            self._version += 1
             self._from_pack = self._from_disk = 0
             dead = self._take_retired()
         for s in dead:
@@ -813,6 +852,8 @@ class FileCache:
         with self._lock:
             stores = self._retired + ([self._store] if self._store is not None else [])
             self._store, self._retired, self._index = None, [], {}
+            self._by_dir, self._dirs, self._snap = {}, {}, None
+            self._version += 1
         for s in stores:
             s.release()
         self._state = "idle"
@@ -892,8 +933,26 @@ class FileCache:
                 return
             old = self._index.get(key)
             self._index[key] = (size, mtime, loc[0], loc[1], loc[2], path)
+            nd, nn = os.path.split(key)
+            self._by_dir.setdefault(nd, {})[nn] = (size, mtime, loc[0], loc[1], loc[2])
+            if nd not in self._dirs:              # a file added later, in a folder the preload hadn't seen
+                self._dirs[nd] = os.path.dirname(path)
+            self._version += 1
         if old is not None:
             store.discard(old[4])
+
+    def _unindex(self, key: str):
+        """Remove an entry from both indexes and return it (call with _lock held)."""
+        e = self._index.pop(key, None)
+        if e is not None:
+            nd, nn = os.path.split(key)
+            names = self._by_dir.get(nd)
+            if names is not None:
+                names.pop(nn, None)
+                if not names:
+                    del self._by_dir[nd]
+            self._version += 1
+        return e
 
     def _rel(self, path: str) -> str | None:
         """Name of `path` relative to the open root ('/'-separated), or None if outside it."""
@@ -992,7 +1051,8 @@ class FileCache:
         self._state = "loading"
         self._error = None
 
-        files = list(walk_files(opts, cancel))
+        walked_dirs: list[str] = []
+        files = list(walk_files(opts, cancel, walked_dirs.append))
         if cancel.is_set():
             return
 
@@ -1023,9 +1083,12 @@ class FileCache:
         elif gone:
             with self._lock:
                 for k in gone:
-                    e = self._index.pop(k, None)
+                    e = self._unindex(k)
                     if e is not None and self._store is not None:
                         self._store.discard(e[4])
+        with self._lock:                          # the folders as they are now (vanished ones drop out)
+            self._dirs = {os.path.normcase(d): d for d in walked_dirs}
+            self._version += 1
 
         pack = None
         pack_file = pack_path(self._dir, root)

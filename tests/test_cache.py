@@ -1402,8 +1402,8 @@ def test_small_memory_limit_independent_of_walk_order():
         make_tree(root)
         real = engine.walk_files
         for order in ("biggest_first", "smallest_first"):
-            def ordered(opts, cancel=None, _o=order):
-                items = sorted(real(opts, cancel), key=lambda t: t[1], reverse=(_o == "biggest_first"))
+            def ordered(opts, cancel=None, on_dir=None, _o=order):
+                items = sorted(real(opts, cancel, on_dir), key=lambda t: t[1], reverse=(_o == "biggest_first"))
                 yield from items
             with patched(engine, walk_files=ordered), filecache(os.path.join(d, "c_" + order),
                                                                memory_limit=6000) as c:
@@ -2033,6 +2033,277 @@ def test_performance_sanity_many_files():
 
 
 # --------------------------------------------------------------------------- #
+# Directory-level scheduling (workers list, validate and scan whole folders)
+# --------------------------------------------------------------------------- #
+
+def _same_as_plain(root, c, executor, queries=("hello", "Hello", "greeting")):
+    """Cached results must equal an uncached search for a spread of options; returns the last stats."""
+    st = None
+    for q in queries:
+        for kw in ({}, {"case_sensitive": True}, {"whole_word": True}, {"extensions": None},
+                   {"excluded_dirs": set()}, {"excluded_dirs": {"src"}}, {"excluded_dirs": {"UTIL", "Data"}},
+                   {"max_file_size": 40}, {"extensions": {"txt"}, "filenames": {"makefile"}}):
+            got, st = search_blocking(opts_for(root, q, **kw), executor=executor, cache=c)
+            want, ws = search_plain(opts_for(root, q, **kw))
+            assert got == want, (q, kw)
+            assert st.files_scanned == ws.files_scanned and st.matches == ws.matches, (q, kw, st, ws)
+    return st
+
+
+def test_dirs_snapshot_lists_every_walked_dir_and_files_per_dir():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        os.makedirs(root)
+        make_tree(root)
+        write_files(root, {"onlybin/pic.png": "x", "empty/readme.nothing": "y"})
+        os.makedirs(os.path.join(root, "reallyempty"))
+        with filecache(os.path.join(d, "c")) as c:
+            assert c.snapshot_dirs(root) == ([], {})
+            load(c, root)
+            dirs, by_dir = c.snapshot_dirs(root)
+            want = {os.path.normcase(p) for p in
+                    [root] + [os.path.join(root, x) for x in
+                              ("src", os.path.join("src", "util"), "data", "onlybin", "empty", "reallyempty")]}
+            assert {os.path.normcase(x) for x in dirs} == want, dirs        # dirs without cached files included
+            assert os.path.normcase(os.path.join(root, "node_modules")) not in {os.path.normcase(x) for x in dirs}
+            n = sum(len(v) for v in by_dir.values())
+            assert n == c.status().files
+            names = by_dir[os.path.normcase(os.path.join(root, "src", "util"))]
+            assert set(names) == {os.path.normcase("helpers.py")}
+            e = names[os.path.normcase("helpers.py")]
+            path = os.path.join(root, "src", "util", "helpers.py")
+            assert c.lookup(path, e[0], e[1]) == (path, e[2], e[3], e[4])
+            assert c.snapshot_dirs(root) == (dirs, by_dir) and c.snapshot_dirs(root)[1] is by_dir   # cached copy
+            # a subfolder is covered, a parent or a stranger is not
+            assert c.snapshot_dirs(os.path.join(root, "src"))[0] == dirs
+            assert c.snapshot_dirs(d)[0] == [] and c.snapshot_dirs(os.path.join(d, "other"))[0] == []
+            write_files(root, {"fresh/new.txt": "hello"})
+            c.add_files([(os.path.join(root, "fresh", "new.txt"), 5, os.stat(os.path.join(root, "fresh", "new.txt")).st_mtime_ns)])
+            assert c.wait_idle(30)
+            dirs2, by_dir2 = c.snapshot_dirs(root)          # invalidated by the change
+            assert os.path.normcase(os.path.join(root, "fresh")) in {os.path.normcase(x) for x in dirs2}
+            assert sum(len(v) for v in by_dir2.values()) == n + 1
+            os.remove(os.path.join(root, "fresh", "new.txt"))
+            os.rmdir(os.path.join(root, "fresh"))
+            c.open_folder(root, preload_opts(root))          # the next preload forgets what is gone
+            assert c.wait_idle(30)
+            dirs3, by_dir3 = c.snapshot_dirs(root)
+            assert os.path.normcase(os.path.join(root, "fresh")) not in {os.path.normcase(x) for x in dirs3}
+            assert sum(len(v) for v in by_dir3.values()) == n
+
+
+def test_dirs_cached_search_is_identical_process_and_thread_pool():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        os.makedirs(root)
+        make_tree(root)
+        with filecache(os.path.join(d, "c")) as c:
+            load(c, root)
+            for ex in (proc_pool(), thread_pool()):
+                st = _same_as_plain(root, c, ex)
+                assert st.errors == 0
+            res, st = search_blocking(opts_for(root), executor=proc_pool(), cache=c)
+            assert st.files_cached == st.files_scanned > 0 and st.worker_cpu > 0
+            assert not c.wait_idle(0.0) or True
+
+
+def test_dirs_new_directory_after_preload():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        os.makedirs(root)
+        make_tree(root)
+        with filecache(os.path.join(d, "c")) as c:
+            load(c, root)
+            write_files(root, {"brand/new/deep/x.txt": "hello deep\n", "brand/y.txt": "hello y\n",
+                               "src/util/later/z.py": "hello z\n"})
+            for ex in (proc_pool(), thread_pool()):
+                res, st = search_blocking(opts_for(root), executor=ex, cache=c)
+                want, ws = search_plain(opts_for(root))
+                assert res == want and st.files_scanned == ws.files_scanned
+                assert {os.path.basename(r.path) for r in res} >= {"x.txt", "y.txt", "z.py"}
+                if ex is proc_pool():                          # the first search caches the misses afterwards
+                    assert st.files_cached == st.files_scanned - 3, st
+                assert c.wait_idle(30)
+            assert c.wait_idle(30)                                 # the misses get cached ...
+            res, st = search_blocking(opts_for(root), executor=proc_pool(), cache=c)
+            assert st.files_cached == st.files_scanned            # ... and the new folders are known
+            assert os.path.normcase(os.path.join(root, "brand", "new", "deep")) in \
+                {os.path.normcase(x) for x in c.snapshot_dirs(root)[0]}
+
+
+def test_dirs_deleted_directory_and_deleted_file():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        os.makedirs(root)
+        make_tree(root)
+        with filecache(os.path.join(d, "c")) as c:
+            load(c, root)
+            import shutil
+            shutil.rmtree(os.path.join(root, "src"))              # a folder with a nested folder
+            os.remove(os.path.join(root, "notes.txt"))
+            for ex in (proc_pool(), thread_pool()):
+                st = _same_as_plain(root, c, ex)
+                assert st.errors == 0
+            res, st = search_blocking(opts_for(root), executor=thread_pool(), cache=c)
+            assert "App.cs" not in {os.path.basename(r.path) for r in res}
+            assert st.errors == 0 and st.files_cached == st.files_scanned
+
+
+def test_dirs_excluded_dirs_differ_from_preload():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        os.makedirs(root)
+        make_tree(root)
+        write_files(root, {"src/util/deeper/more.txt": "hello more\n", "Src2/x.txt": "hello x\n"})
+        with filecache(os.path.join(d, "c")) as c:
+            pre = opts_for(root, extensions=None, excluded_dirs={"node_modules"})   # bin IS preloaded here
+            load(c, root, pre)
+            assert os.path.normcase(os.path.join(root, "bin", "Debug")) in {os.path.normcase(x) for x in c.snapshot_dirs(root)[0]}
+            for ex in (proc_pool(), thread_pool()):
+                # stricter than the preload: cached folders must not be searched (case-insensitively, any depth)
+                for excl in ({"bin", "node_modules"}, {"UTIL".lower()}, {"debug"}, {"src"}, {"deeper"}):
+                    got, st = search_blocking(opts_for(root, excluded_dirs=set(excl)), executor=ex, cache=c)
+                    want, ws = search_plain(opts_for(root, excluded_dirs=set(excl)))
+                    assert got == want and st.files_scanned == ws.files_scanned, excl
+                # looser: node_modules was not preloaded and is found by listing its parent
+                got, st = search_blocking(opts_for(root, excluded_dirs=set()), executor=ex, cache=c)
+                want, ws = search_plain(opts_for(root, excluded_dirs=set()))
+                assert got == want and any("node_modules" in r.path for r in got)
+                assert st.files_cached >= st.files_scanned - 1       # at most node_modules/lib/index.js is read from disk
+                assert c.wait_idle(30)
+
+
+def test_dirs_subfolder_root_of_cached_root():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        os.makedirs(root)
+        make_tree(root)
+        with filecache(os.path.join(d, "c")) as c:
+            load(c, root)
+            for sub in ("src", os.path.join("src", "util"), "data", "nothing"):
+                for ex in (proc_pool(), thread_pool()):
+                    o = opts_for(os.path.join(root, sub))
+                    got, st = search_blocking(o, executor=ex, cache=c)
+                    want, ws = search_plain(opts_for(os.path.join(root, sub)))
+                    assert got == want and st.files_scanned == ws.files_scanned, sub
+                    assert st.files_cached == st.files_scanned and st.errors == 0
+                    assert all(r.path.startswith(os.path.join(root, sub)) for r in got)
+            # an excluded name above the root does not matter, one below it does
+            o = opts_for(os.path.join(root, "src"), excluded_dirs={"src"})
+            got, _ = search_blocking(o, executor=thread_pool(), cache=c)
+            assert got == search_plain(opts_for(os.path.join(root, "src"), excluded_dirs={"src"}))[0] != []
+            # a search of the parent of the cached root still serves the cached files
+            got, st = search_blocking(opts_for(d), executor=thread_pool(), cache=c)
+            assert got == search_plain(opts_for(d))[0] and st.files_cached == st.files_scanned > 0
+
+
+def test_dirs_changed_file_same_size_new_mtime_and_misses_reported():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        write_files(root, {"a/x.txt": "hello AAAA\n", "a/y.txt": "nothing\n", "b/z.txt": "hello z\n"})
+        x = os.path.join(root, "a", "x.txt")
+        with filecache(os.path.join(d, "c")) as c:
+            load(c, root)
+            write_bytes(x, b"hello BBBB\n")
+            bump_mtime(x)
+            for ex in (proc_pool(), thread_pool()):
+                res, st = search_blocking(opts_for(root, "BBBB"), executor=ex, cache=c)
+                assert [os.path.basename(r.path) for r in res] == ["x.txt"]
+                if ex is proc_pool():                       # afterwards the new bytes are cached
+                    assert st.files_cached == st.files_scanned - 1
+                res, _ = search_blocking(opts_for(root, "AAAA"), executor=ex, cache=c)
+                assert res == []
+                assert c.wait_idle(30)
+            assert cached_bytes(c, x) == b"hello BBBB\n"
+
+
+def test_dirs_directory_replaced_by_symlink_is_not_followed():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        write_files(root, {"a/x.txt": "hello a\n", "b/y.txt": "hello b\n"})
+        write_files(d, {"elsewhere/q.txt": "hello q\n"})
+        with filecache(os.path.join(d, "c")) as c:
+            load(c, root)
+            import shutil
+            shutil.rmtree(os.path.join(root, "a"))
+            try:
+                os.symlink(os.path.join(d, "elsewhere"), os.path.join(root, "a"), target_is_directory=True)
+            except (OSError, NotImplementedError, AttributeError):
+                return                                          # no symlinks here
+            got, st = search_blocking(opts_for(root), executor=thread_pool(), cache=c)
+            assert got == search_plain(opts_for(root))[0]
+            assert [os.path.basename(r.path) for r in got] == ["y.txt"]
+            # a root that is itself a link is still searched
+            link = os.path.join(d, "rootlink")
+            os.symlink(root, link, target_is_directory=True)
+            got, _ = search_blocking(opts_for(link), executor=thread_pool(), cache=c)
+            assert got == search_plain(opts_for(link))[0] and len(got) == 1
+
+
+def test_dirs_pipeline_without_cache_and_with_empty_cache_matches():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        os.makedirs(root)
+        make_tree(root)
+        want, ws = search_plain(opts_for(root))
+        for ex in (proc_pool(), thread_pool()):
+            s = engine.Search(opts_for(root), ex)
+            s.dir_pipeline = True                                  # same pipeline, nothing cached
+            s.start()
+            got = []
+            while (r := s.results.get()) is not None:
+                got.append(r)
+            got.sort(key=lambda r: r.path.lower())
+            assert got == want and s.stats.files_scanned == ws.files_scanned and s.stats.files_cached == 0
+        with filecache(os.path.join(d, "c")) as c:                 # cache attached but not loaded yet
+            res, st = search_blocking(opts_for(root), executor=proc_pool(), cache=c)
+            assert res == want and st.files_cached == 0
+            assert c.wait_idle(30)
+            res, st = search_blocking(opts_for(root), executor=proc_pool(), cache=c)
+            assert res == want and st.files_cached == st.files_scanned
+
+
+def test_seed_dirs_and_walk_filter_helpers():
+    root = os.path.join("r", "proj")
+    o = SearchOptions(root=root, query="x", excluded_dirs={"bin", "obj"})
+    known = [root, os.path.join(root, "src"), os.path.join(root, "src", "BIN", "x"),
+             os.path.join(root, "src", "ok"), os.path.join(root, "Obj"), root + "2", os.path.join("r", "other")]
+    got = engine.seed_dirs(o, known)
+    assert got == [os.path.join(root, "src"), os.path.join(root, "src", "ok")], got
+    assert engine.seed_dirs(SearchOptions(root=root + os.sep, query="x", excluded_dirs=set()), known[:2]) == \
+        [os.path.join(root + os.sep, "src")]
+    f = engine.WalkFilter.from_options(o)
+    import pickle
+    assert pickle.loads(pickle.dumps(f)) == f
+    with tmp() as d:
+        write_files(d, {"a.py": "x", "B.TXT": "y", "Makefile": "z", "e.png": "p", "big.py": "q" * 50, "sub/c.py": "x"})
+        files, subdirs = engine.list_dir(d, engine.WalkFilter.from_options(
+            SearchOptions(root=d, query="x", extensions={"py", "txt"}, max_file_size=10)))
+        assert sorted(n for n, _p, _s, _m in files) == ["B.TXT", "Makefile", "a.py"]   # extension, case, size filters
+        assert [os.path.basename(p) for p in subdirs] == ["sub"]
+        assert engine.list_dir(os.path.join(d, "nope"), f) is None
+        seen = []
+        got = list(walk_files(opts_for(d), None, seen.append))
+        assert seen[0] == d and len(seen) == 2 and {os.path.basename(p) for p, _s, _m in got} == {"a.py", "B.TXT", "Makefile", "big.py", "c.py"}
+
+
+def test_dirs_cancel_and_stats_consistency():
+    with tmp() as d:
+        root = os.path.join(d, "p")
+        os.makedirs(root)
+        write_files(root, {f"d{i}/f{j}.txt": "hello\n" for i in range(40) for j in range(5)})
+        with filecache(os.path.join(d, "c")) as c:
+            load(c, root)
+            s = engine.Search(opts_for(root), proc_pool(), c).start()
+            s.cancel()
+            while s.results.get() is not None:
+                pass
+            assert s.done.is_set() and s.stats.cancelled
+            res, st = search_blocking(opts_for(root), executor=proc_pool(), cache=c)
+            assert len(res) == 200 and st.files_cached == 200 == st.files_matched
+
+
+# --------------------------------------------------------------------------- #
 # Leak check (keep last)
 # --------------------------------------------------------------------------- #
 
@@ -2041,7 +2312,10 @@ def test_zz_no_shared_memory_segments_leaked():
     now = _shm_names()
     if now is None or _SHM_BEFORE is None:
         return                                              # no /dev/shm on this platform
-    leaked = now - _SHM_BEFORE
+    # Only segments created by this process count: names are sift_<pid>_...,
+    # and other Sift processes (an open app, a parallel test run) may own some.
+    mine = f"sift_{os.getpid()}_"
+    leaked = {n for n in now - _SHM_BEFORE if n.startswith(mine)}
     assert not leaked, f"leaked shared memory segments: {sorted(leaked)}"
 
 
