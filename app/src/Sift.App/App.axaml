@@ -1,0 +1,315 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Sift.App.App"
+             RequestedThemeVariant="Dark">
+  <Application.Styles>
+    <FluentTheme />
+    <StyleInclude Source="avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml" />
+
+    <!-- Window and text defaults: One Dark Pro, 9.5pt UI font -->
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{DynamicResource SiftBg}" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftText}" />
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI, SF Pro Text, Inter, Cantarell, Noto Sans, sans-serif" />
+      <Setter Property="FontSize" Value="12.67" />
+    </Style>
+    <Style Selector="TextBlock.dim"><Setter Property="Foreground" Value="{DynamicResource SiftDim}" /></Style>
+    <Style Selector="TextBlock.fieldLabel"><Setter Property="Foreground" Value="{DynamicResource SiftDim}" /><Setter Property="FontSize" Value="11.3" /><Setter Property="VerticalAlignment" Value="Center" /></Style>
+    <Style Selector="TextBlock.section"><Setter Property="Foreground" Value="{DynamicResource SiftBright}" /><Setter Property="FontWeight" Value="SemiBold" /></Style>
+
+    <!-- Text boxes -->
+    <Style Selector="TextBox">
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="Padding" Value="8,5" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="SelectionBrush" Value="{DynamicResource SiftTextSelect}" />
+      <Setter Property="SelectionForegroundBrush" Value="{DynamicResource SiftBright}" />
+      <Setter Property="CaretBrush" Value="{DynamicResource SiftText}" />
+    </Style>
+    <Style Selector="TextBox.query">
+      <Setter Property="FontSize" Value="14.67" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="MinHeight" Value="34" />
+    </Style>
+    <Style Selector="TextBox.invalid /template/ Border#PART_BorderElement">
+      <Setter Property="BorderBrush" Value="{DynamicResource SiftError}" />
+    </Style>
+    <Style Selector="TextBox.invalid:focus /template/ Border#PART_BorderElement">
+      <Setter Property="BorderBrush" Value="{DynamicResource SiftError}" />
+    </Style>
+    <Style Selector="TextBox.invalid:pointerover /template/ Border#PART_BorderElement">
+      <Setter Property="BorderBrush" Value="{DynamicResource SiftError}" />
+    </Style>
+
+    <!-- Buttons -->
+    <Style Selector="Button">
+      <Setter Property="Padding" Value="10,5" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.primary">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Padding" Value="18,7" />
+      <Setter Property="MinWidth" Value="92" />
+      <Setter Property="Height" Value="34" />
+    </Style>
+    <Style Selector="Button.primary /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SiftButton}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SiftButton}" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#5a86d9" />
+      <Setter Property="BorderBrush" Value="#5a86d9" />
+      <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="Button.primary.running /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SiftRaised}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SiftRule}" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftText}" />
+    </Style>
+    <Style Selector="Button.primary.running:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#353b45" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftText}" />
+    </Style>
+    <Style Selector="Button.flat">
+      <Setter Property="Padding" Value="6,3" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftDim}" />
+    </Style>
+    <Style Selector="Button.flat /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftDim}" />
+    </Style>
+    <Style Selector="Button.flat:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SiftRaised}" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftText}" />
+    </Style>
+    <Style Selector="Button.flat:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Foreground" Value="{DynamicResource SiftFaint}" />
+    </Style>
+
+    <Style Selector="ToggleButton.toggle">
+      <Setter Property="MinWidth" Value="34" />
+      <Setter Property="Height" Value="34" />
+      <Setter Property="Padding" Value="6,5" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="FontFamily" Value="Cascadia Mono, JetBrains Mono, Consolas, SF Mono, Menlo, DejaVu Sans Mono, monospace" />
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleButton.toggle /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SiftRaised}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SiftBorder}" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftText}" />
+    </Style>
+    <Style Selector="ToggleButton.toggle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#353b45" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftText}" />
+    </Style>
+    <Style Selector="ToggleButton.toggle:checked /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#24343f" />
+      <Setter Property="BorderBrush" Value="#486d90" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftAccent}" />
+    </Style>
+    <Style Selector="ToggleButton.toggle:checked:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#2a3d4b" />
+      <Setter Property="BorderBrush" Value="#486d90" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftAccent}" />
+    </Style>
+
+    <Style Selector="Button.seg">
+      <Setter Property="Padding" Value="10,3" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Focusable" Value="False" />
+    </Style>
+    <Style Selector="Button.seg /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SiftRule}" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftDim}" />
+    </Style>
+    <Style Selector="Button.seg:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftText}" />
+    </Style>
+    <Style Selector="Button.seg.active /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SiftRule}" />
+      <Setter Property="Foreground" Value="{DynamicResource SiftBright}" />
+    </Style>
+    <Style Selector="Button.seg.left"><Setter Property="CornerRadius" Value="4,0,0,4" /></Style>
+    <Style Selector="Button.seg.right"><Setter Property="CornerRadius" Value="0,4,4,0" /></Style>
+
+    <Style Selector="Button.openBtn"><Setter Property="CornerRadius" Value="5,0,0,5" /></Style>
+    <Style Selector="Button.split"><Setter Property="CornerRadius" Value="0,5,5,0" /><Setter Property="Padding" Value="6,5" /></Style>
+
+    <!-- Panels -->
+    <Style Selector="Border.panel">
+      <Setter Property="Background" Value="{DynamicResource SiftPanel}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource SiftBorder}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+    <Style Selector="Border.panelHeader">
+      <Setter Property="BorderBrush" Value="{DynamicResource SiftBorder}" />
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
+      <Setter Property="Padding" Value="12,6,6,6" />
+    </Style>
+
+    <!-- Results list -->
+    <Style Selector="ListBox.results">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <!-- Fluent scrollbars float over the content; keep the rows clear of the
+           (expanded) vertical bar so it never covers result text. -->
+      <Setter Property="Padding" Value="0,0,14,0" />
+    </Style>
+    <Style Selector="ListBox.results ListBoxItem">
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinHeight" Value="24" />
+      <Setter Property="Height" Value="24" />
+      <Setter Property="CornerRadius" Value="0" />
+    </Style>
+    <Style Selector="ListBox.results ListBoxItem:selected /template/ ContentPresenter, ListBox.results ListBoxItem:selected:focus /template/ ContentPresenter, ListBox.results ListBoxItem:selected:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#323842" />
+    </Style>
+    <Style Selector="ListBox.results ListBoxItem:pointerover:not(:selected) /template/ ContentPresenter">
+      <Setter Property="Background" Value="#2c313a" />
+    </Style>
+
+    <Style Selector="CheckBox">
+      <Setter Property="Foreground" Value="{DynamicResource SiftText}" />
+    </Style>
+
+    <Style Selector="ScrollBar">
+      <Setter Property="AllowAutoHide" Value="False" />
+    </Style>
+  </Application.Styles>
+
+  <Application.Resources>
+    <ResourceDictionary>
+      <Color x:Key="SiftBgColor">#21252b</Color>
+      <SolidColorBrush x:Key="SiftBg" Color="#21252b" />
+      <SolidColorBrush x:Key="SiftPanel" Color="#282c34" />
+      <SolidColorBrush x:Key="SiftInput" Color="#1d1f23" />
+      <SolidColorBrush x:Key="SiftRaised" Color="#2c313a" />
+      <SolidColorBrush x:Key="SiftBorder" Color="#181a1f" />
+      <SolidColorBrush x:Key="SiftRule" Color="#3e4452" />
+      <SolidColorBrush x:Key="SiftText" Color="#abb2bf" />
+      <SolidColorBrush x:Key="SiftBright" Color="#d7dae0" />
+      <SolidColorBrush x:Key="SiftDim" Color="#7f848e" />
+      <SolidColorBrush x:Key="SiftFaint" Color="#5c6370" />
+      <SolidColorBrush x:Key="SiftGutter" Color="#495162" />
+      <SolidColorBrush x:Key="SiftAccent" Color="#61afef" />
+      <SolidColorBrush x:Key="SiftButton" Color="#4d78cc" />
+      <SolidColorBrush x:Key="SiftSelect" Color="#323842" />
+      <SolidColorBrush x:Key="SiftHover" Color="#2c313a" />
+      <SolidColorBrush x:Key="SiftTextSelect" Color="#3e4451" />
+      <SolidColorBrush x:Key="SiftError" Color="#e06c75" />
+
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <!-- Text boxes -->
+          <SolidColorBrush x:Key="TextControlBackground" Color="#1d1f23" />
+          <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#1d1f23" />
+          <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#1d1f23" />
+          <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="#282c34" />
+          <SolidColorBrush x:Key="TextControlBorderBrush" Color="#181a1f" />
+          <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#181a1f" />
+          <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#4d78cc" />
+          <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="#181a1f" />
+          <SolidColorBrush x:Key="TextControlForeground" Color="#abb2bf" />
+          <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#abb2bf" />
+          <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#abb2bf" />
+          <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#5c6370" />
+          <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#5c6370" />
+          <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="#5c6370" />
+          <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#5c6370" />
+          <Thickness x:Key="TextControlBorderThemeThicknessFocused">1</Thickness>
+          <!-- Buttons -->
+          <SolidColorBrush x:Key="ButtonBackground" Color="#2c313a" />
+          <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#353b45" />
+          <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#262a31" />
+          <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#2c313a" />
+          <SolidColorBrush x:Key="ButtonForeground" Color="#abb2bf" />
+          <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#abb2bf" />
+          <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#abb2bf" />
+          <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#5c6370" />
+          <SolidColorBrush x:Key="ButtonBorderBrush" Color="#181a1f" />
+          <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#181a1f" />
+          <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#181a1f" />
+          <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#181a1f" />
+          <SolidColorBrush x:Key="ToggleButtonBackground" Color="#2c313a" />
+          <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="#353b45" />
+          <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="#262a31" />
+          <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#24343f" />
+          <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#2a3d4b" />
+          <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#24343f" />
+          <SolidColorBrush x:Key="ToggleButtonForeground" Color="#abb2bf" />
+          <SolidColorBrush x:Key="ToggleButtonForegroundPointerOver" Color="#abb2bf" />
+          <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#61afef" />
+          <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#61afef" />
+          <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="#181a1f" />
+          <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="#181a1f" />
+          <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#486d90" />
+          <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#486d90" />
+          <!-- List items -->
+          <SolidColorBrush x:Key="ListBoxItemBackground" Color="Transparent" />
+          <SolidColorBrush x:Key="ListBoxItemBackgroundPointerOver" Color="#2c313a" />
+          <SolidColorBrush x:Key="ListBoxItemBackgroundPressed" Color="#323842" />
+          <SolidColorBrush x:Key="ListBoxItemBackgroundSelected" Color="#323842" />
+          <SolidColorBrush x:Key="ListBoxItemBackgroundSelectedPointerOver" Color="#323842" />
+          <SolidColorBrush x:Key="ListBoxItemBackgroundSelectedPressed" Color="#323842" />
+          <SolidColorBrush x:Key="ListBoxItemForeground" Color="#abb2bf" />
+          <SolidColorBrush x:Key="ListBoxItemForegroundPointerOver" Color="#abb2bf" />
+          <SolidColorBrush x:Key="ListBoxItemForegroundSelected" Color="#abb2bf" />
+          <SolidColorBrush x:Key="ListBoxItemForegroundSelectedPointerOver" Color="#abb2bf" />
+          <!-- Menus and tooltips -->
+          <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#21252b" />
+          <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#181a1f" />
+          <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#323842" />
+          <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#323842" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#abb2bf" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#d7dae0" />
+          <SolidColorBrush x:Key="MenuFlyoutItemForegroundPressed" Color="#d7dae0" />
+          <SolidColorBrush x:Key="MenuFlyoutSeparatorBackground" Color="#3e4452" />
+          <SolidColorBrush x:Key="ToolTipBackground" Color="#21252b" />
+          <SolidColorBrush x:Key="ToolTipForeground" Color="#abb2bf" />
+          <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#3e4452" />
+          <!-- Scroll bars -->
+          <SolidColorBrush x:Key="ScrollBarThumbFill" Color="#4e5666" Opacity="0.55" />
+          <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="#5a6375" Opacity="0.75" />
+          <SolidColorBrush x:Key="ScrollBarThumbFillPressed" Color="#5a6375" Opacity="0.9" />
+          <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent" />
+          <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="Transparent" />
+          <SolidColorBrush x:Key="ScrollBarBackground" Color="Transparent" />
+          <SolidColorBrush x:Key="ScrollBarBackgroundPointerOver" Color="Transparent" />
+          <!-- Check boxes / numeric boxes -->
+          <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUnchecked" Color="#1d1f23" />
+          <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillUncheckedPointerOver" Color="#1d1f23" />
+          <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUnchecked" Color="#3e4452" />
+          <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUncheckedPointerOver" Color="#4d78cc" />
+          <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#4d78cc" />
+          <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#5a86d9" />
+          <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#4d78cc" />
+          <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#5a86d9" />
+          <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#ffffff" />
+          <SolidColorBrush x:Key="CheckBoxForegroundUnchecked" Color="#abb2bf" />
+          <SolidColorBrush x:Key="CheckBoxForegroundChecked" Color="#abb2bf" />
+          <SolidColorBrush x:Key="CheckBoxForegroundUncheckedPointerOver" Color="#abb2bf" />
+          <SolidColorBrush x:Key="CheckBoxForegroundCheckedPointerOver" Color="#abb2bf" />
+          <SolidColorBrush x:Key="CheckBoxForegroundUncheckedDisabled" Color="#5c6370" />
+          <SolidColorBrush x:Key="CheckBoxForegroundCheckedDisabled" Color="#5c6370" />
+          <SolidColorBrush x:Key="SystemControlBackgroundAltHighBrush" Color="#21252b" />
+          <SolidColorBrush x:Key="SystemControlForegroundBaseHighBrush" Color="#abb2bf" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

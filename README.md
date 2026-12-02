@@ -100,25 +100,25 @@ Times shrink further as you add cores.
 
 ## Building it yourself
 
-On Windows, with 64-bit Python 3.10+ (and [NSIS 3](https://nsis.sourceforge.io) for the installer):
+You need [Rust](https://rustup.rs) (cargo), the [.NET SDK](https://dotnet.microsoft.com/download) 8 or newer, and [NSIS 3](https://nsis.sourceforge.io) for the Windows installer. No virtual environment or Python is involved.
 
 ```
 build.bat
 ```
 
-This creates a virtual environment, installs PySide6, Markdown and PyInstaller, runs the tests, and builds:
+That runs `cargo test --workspace` and `dotnet test app\Sift.sln -c Release`, then builds the engine (`cargo build --release` in `rust\`) and publishes the app self-contained for `win-x64`:
 
-* `dist\portable\Sift.exe`: the single-file portable exe
-* `dist\app\Sift\`: the folder build that the installer packages
-* `dist\Sift-Setup-1.3.0.exe`: the installer. This step is skipped if NSIS isn't installed.
+* `dist\app\win-x64\`: the folder build (`Sift.exe` plus `sift-engine.exe`) that the installer packages
+* `dist\portable\`: a single-file `Sift.exe` with `sift-engine.exe` beside it (the app looks for the engine next to its exe first), also zipped as `dist\Sift-Portable.zip`
+* `dist\Sift-Setup-<version>.exe`: the installer. This step is skipped if NSIS isn't installed.
 
-The PyInstaller settings are in `sift.spec`; set `SIFT_MODE=onedir` for the folder build. The installer script is `installer/sift.nsi`.
+Flags: `--test-only` runs the tests and stops, `--no-test` skips them, `--no-installer` skips NSIS. The version comes from the `VERSION` file. The installer script is `installer/sift.nsi`; `tools/make_nsis_filelist.ps1` generates its file list.
 
-On Linux or macOS, `./build.sh` does the same (`--test-only` stops after the tests, `--no-venv` uses the current Python). `python tools/run_tests.py` runs every test file.
+On Linux or macOS, `./build.sh` does the same for the current platform (`--test-only`, `--no-test`, `--rid <rid>`) and writes `dist/Sift-<rid>.tar.gz`.
 
-**GitHub Actions:** the tests run on every push and pull request (Windows, Linux and macOS; Python 3.10 and 3.13). Builds and releases only run when started by hand: *Actions → Build → Run workflow*, or `gh workflow run build.yml`. Each run builds Windows (portable exe and installer) and Linux, then publishes a release whose notes are the commit messages since the previous release.
+**GitHub Actions:** the tests run on every push and pull request on Windows, Linux and macOS: `cargo fmt --check`, `cargo clippy -D warnings` and `cargo test` for the engine, `dotnet test` for the app, plus a legacy job for the old Python tests while that code is still in the tree. Builds and releases only run when started by hand: *Actions → Build → Run workflow*, or `gh workflow run build.yml`. Each run builds Windows (portable zip and installer), Linux and macOS (arm64), then publishes a release whose notes are the commit messages since the previous release. Cargo and NuGet are cached.
 
-To regenerate the icon after changing `make_icon()` in `gui.py`, run `python tools/make_icon.py`. For the installer's wizard images, run `python tools/make_installer_art.py`.
+To regenerate the icon or the installer's wizard images, see `tools/make_icon.py` and `tools/make_installer_art.py`.
 
 ## Project layout
 

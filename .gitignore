@@ -1,8 +1,8 @@
-__pycache__/
-*.pyc
-.venv/
 build/
 dist/
-*.exe
-.pytest_cache/
 *.siftcache
+rust/target/
+bin/
+obj/
+*.user
+.vs/

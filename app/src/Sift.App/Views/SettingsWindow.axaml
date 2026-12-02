@@ -1,0 +1,54 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Sift.App.ViewModels"
+        x:Class="Sift.App.Views.SettingsWindow"
+        x:DataType="vm:SettingsViewModel"
+        Title="Settings" Width="560" SizeToContent="Height" CanResize="False"
+        WindowStartupLocation="CenterOwner" Icon="/Assets/sift.ico">
+  <StackPanel Margin="18,16,18,14" Spacing="10">
+    <TextBlock Classes="section" Text="Search" />
+    <StackPanel Orientation="Horizontal" Spacing="8">
+      <TextBlock Classes="fieldLabel" Text="Search threads" />
+      <NumericUpDown x:Name="WorkersBox" Value="{Binding Workers}" Minimum="0" Maximum="{Binding MaxWorkers}"
+                     FormatString="0" Width="150" ToolTip.Tip="Number of search threads. 0 = Auto (all usable cores)." />
+      <TextBlock Classes="dim" Text="{Binding AutoWorkersLabel}" VerticalAlignment="Center" />
+    </StackPanel>
+
+    <TextBlock Classes="section" Text="File cache" Margin="0,6,0,0" />
+    <TextBlock Classes="dim" TextWrapping="Wrap"
+               Text="Keeps file contents in memory so searches don't have to read every file from disk. The cache is saved compressed between sessions and checked against each file's last-edit time." />
+    <CheckBox x:Name="EnabledBox" Content="Enable file cache" IsChecked="{Binding Enabled}" />
+    <CheckBox x:Name="PreloadBox" Content="Preload when a folder is opened" IsChecked="{Binding Preload}" IsEnabled="{Binding MemoryEnabled}" />
+    <StackPanel Orientation="Horizontal" Spacing="8">
+      <TextBlock Classes="fieldLabel" Text="Memory limit" />
+      <NumericUpDown x:Name="MemoryBox" Value="{Binding MemoryMb}" Minimum="64" Maximum="65536" Increment="256"
+                     FormatString="0 &quot;MB&quot;" Width="150" IsEnabled="{Binding MemoryEnabled}"
+                     ToolTip.Tip="Files beyond this limit are searched from disk as usual." />
+    </StackPanel>
+    <CheckBox x:Name="PersistBox" Content="Keep cache on disk between sessions" IsChecked="{Binding Persist}" IsEnabled="{Binding MemoryEnabled}" />
+    <TextBlock Classes="fieldLabel" Text="Cache folder" />
+    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+      <TextBox x:Name="DirBox" Text="{Binding CacheDir}" Watermark="Default cache folder" IsEnabled="{Binding DiskEnabled}" />
+      <Button Grid.Column="1" x:Name="BrowseDirButton" Content="Browse…" IsEnabled="{Binding DiskEnabled}" />
+      <Button Grid.Column="2" x:Name="ResetDirButton" Content="Reset" IsEnabled="{Binding DiskEnabled}"
+              ToolTip.Tip="Use the default cache folder" />
+    </Grid>
+    <StackPanel Orientation="Horizontal" Spacing="8">
+      <TextBlock Classes="fieldLabel" Text="Disk cache limit" />
+      <NumericUpDown x:Name="DiskBox" Value="{Binding DiskMb}" Minimum="16" Maximum="1048576" Increment="256"
+                     FormatString="0 &quot;MB&quot;" Width="150" IsEnabled="{Binding DiskEnabled}"
+                     ToolTip.Tip="When the cache folder grows beyond this, the oldest caches are deleted." />
+      <TextBlock Classes="fieldLabel" Text="Compression level" Margin="16,0,0,0" />
+      <NumericUpDown x:Name="LevelBox" Value="{Binding Level}" Minimum="1" Maximum="19" FormatString="0" Width="110"
+                     IsEnabled="{Binding MemoryEnabled}" ToolTip.Tip="1 = fastest to write, 19 = smallest on disk." />
+    </StackPanel>
+    <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+      <TextBlock Classes="dim" Text="{Binding Usage}" VerticalAlignment="Center" TextWrapping="Wrap" />
+      <Button Grid.Column="1" x:Name="ClearButton" Content="Clear disk cache" IsEnabled="{Binding !Busy}" />
+    </Grid>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,6,0,0">
+      <Button x:Name="OkButton" Content="OK" Classes="primary" MinWidth="80" IsDefault="True" />
+      <Button x:Name="CancelButton" Content="Cancel" MinWidth="80" IsCancel="True" />
+    </StackPanel>
+  </StackPanel>
+</Window>
