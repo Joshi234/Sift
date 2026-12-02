@@ -1,5 +1,5 @@
 @echo off
-rem Builds Sift 2 (Rust engine + Avalonia app). Needs: Rust (cargo), .NET SDK 8+, optionally NSIS 3.
+rem Builds Sift (Rust engine + Avalonia app). Needs: Rust (cargo), .NET SDK 8+, optionally NSIS 3.
 rem
 rem   build.bat                run all tests, then build everything
 rem   build.bat --test-only    run the Rust and .NET tests and stop

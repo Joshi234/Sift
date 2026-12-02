@@ -1,4 +1,4 @@
-//! `sift-engine`: command line front end of the Sift 2 engine.
+//! `sift-engine`: command line front end of the Sift engine.
 //!
 //!   sift-engine search ROOT QUERY [-c] [-w] [-r] [-i cs,json] [--skip ...] [--json]
 //!   sift-engine index ROOT

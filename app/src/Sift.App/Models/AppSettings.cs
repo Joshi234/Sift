@@ -63,7 +63,7 @@ public sealed class SettingsStore
 
     public SettingsStore(string path) => Path = path;
 
-    /// <summary>%APPDATA%\Sift2\settings.json (Windows), ~/Library/Application Support/Sift2 (macOS), $XDG_CONFIG_HOME/Sift2 or ~/.config/Sift2 (Linux).</summary>
+    /// <summary>%APPDATA%\Sift\settings.json (Windows), ~/Library/Application Support/Sift (macOS), $XDG_CONFIG_HOME/sift or ~/.config/sift (Linux).</summary>
     public static string DefaultPath(Func<string, string?>? env = null, string? os = null)
     {
         env ??= Environment.GetEnvironmentVariable;
@@ -75,14 +75,14 @@ public sealed class SettingsStore
             case "windows":
                 dir = System.IO.Path.Combine(
                     string.IsNullOrEmpty(env("APPDATA")) ? System.IO.Path.Combine(home, "AppData", "Roaming") : env("APPDATA")!,
-                    "Sift2");
+                    "Sift");
                 break;
             case "macos":
-                dir = System.IO.Path.Combine(env("HOME") ?? home, "Library", "Application Support", "Sift2");
+                dir = System.IO.Path.Combine(env("HOME") ?? home, "Library", "Application Support", "Sift");
                 break;
             default:
                 var xdg = env("XDG_CONFIG_HOME");
-                dir = System.IO.Path.Combine(string.IsNullOrEmpty(xdg) ? System.IO.Path.Combine(env("HOME") ?? home, ".config") : xdg, "Sift2");
+                dir = System.IO.Path.Combine(string.IsNullOrEmpty(xdg) ? System.IO.Path.Combine(env("HOME") ?? home, ".config") : xdg, "sift");
                 break;
         }
         return System.IO.Path.Combine(dir, "settings.json");

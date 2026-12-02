@@ -249,10 +249,10 @@ Section "un.Sift" UnSecCore
 SectionEnd
 
 Section /o "un.Remove my settings" UnSecSettings
-  ; Settings (%APPDATA%\Sift2) and the search index cache (%LOCALAPPDATA%\Sift\Cache2),
+  ; Settings (%APPDATA%\Sift) and the search index (%LOCALAPPDATA%\Sift\Index),
   ; plus what Sift 1.x (Python) left behind.
-  RMDir /r "$APPDATA\Sift2"
-  RMDir /r "$LOCALAPPDATA\Sift\Cache2"
+  RMDir /r "$APPDATA\Sift"
+  RMDir /r "$LOCALAPPDATA\Sift\Index"
   DeleteRegKey HKCU "Software\Sift\Sift"
   RMDir /r "$LOCALAPPDATA\Sift\Cache"
   RMDir "$LOCALAPPDATA\Sift"
@@ -261,5 +261,5 @@ SectionEnd
 
 !insertmacro MUI_UNFUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${UnSecCore}     "Removes Sift, its shortcuts and the Explorer context menu."
-  !insertmacro MUI_DESCRIPTION_TEXT ${UnSecSettings} "Also deletes your settings (%APPDATA%\Sift2) and the search index cache."
+  !insertmacro MUI_DESCRIPTION_TEXT ${UnSecSettings} "Also deletes your settings (%APPDATA%\Sift) and the search index."
 !insertmacro MUI_UNFUNCTION_DESCRIPTION_END

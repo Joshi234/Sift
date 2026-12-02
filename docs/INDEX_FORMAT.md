@@ -1,4 +1,4 @@
-# Sift 2 index format (`.sidx`, version 1)
+# Sift index format (`.sidx`, version 1)
 
 Implemented in `rust/crates/sift-core/src/index/{format,build,read}.rs`.
 All integers are little-endian. Every section starts at an 8-byte aligned offset
@@ -115,13 +115,13 @@ Every search walks the folder (parallel, filter-aware) and compares each file's
 * Indexed and in scope but no longer walked: dropped (counted as `missing`; removed
   at the next update).
 A same-size edit with a new mtime is detected; an edit that preserves both size and
-mtime is not (the same limit as Sift 1).
+mtime is not (the same limit as the earlier Python version).
 
 ## 5. Caching and memory (DESIGN.md "Caching and memory")
 
 1. **Everything seen is persisted.** The cache is one `.sidx` per root under
-   `%LOCALAPPDATA%\Sift\Cache2` (macOS `~/Library/Caches/Sift2`, Linux
-   `$XDG_CACHE_HOME/sift2` or `~/.cache/sift2`); file name = 16 hex digits of the
+   `%LOCALAPPDATA%\Sift\Index` (macOS `~/Library/Caches/Sift/Index`, Linux
+   `$XDG_CACHE_HOME/sift/index` or `~/.cache/sift/index`); file name = 16 hex digits of the
    FNV-1a 64 of the normalised root + `.sidx`. Only the **disk LRU** evicts, by whole
    root file (mtime based, `touch`ed on open) when `disk_limit` is exceeded. A search of
    a sub-folder resolves to the nearest cached ancestor root and searches inside
@@ -186,7 +186,7 @@ cold disk, fewer cores or a larger tree. Queries that match most chunks (`fn\s+.
 `->`, `value`) get no benefit. The synthetic corpus bench is
 `cargo bench -p sift-core` (`SIFT_BENCH_ROOT` selects a real tree).
 
-Not measured: comparison with the Python `sift.py --cli` (too slow on 560 MB to be a
+Not measured: comparison with the earlier Python version (too slow on 560 MB to be a
 useful number to wait for); cold-disk numbers.
 
 ## 7. Verification

@@ -59,8 +59,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      # The frontend looks for the engine in rust/target/release when it is
-      # not beside the exe, so tests that start the real engine find it.
+      # The .NET tests use a fake engine; building the real one here checks
+      # that the pair the app expects (rust/target/release) still builds.
       - name: Build engine
         run: cargo build --release
         working-directory: rust

@@ -1,16 +1,16 @@
-# Sift 2 — design contract
+# Sift — design contract
 
 This file is the contract between the Rust engine (`rust/`) and the C#/Avalonia
 frontend (`app/`). Both sides implement exactly what is written here. If a
 detail is missing, pick the simplest option and document it in this file.
 
-Sift 1 (Python, see git history) is the behavioural reference: same file-type
+The earlier Python version (see git history) is the behavioural reference: same file-type
 lists, same default skip folders, same result limits, same One Dark Pro look.
 
 ## 1. Idea: a dictionary index, "compression in reverse"
 
 A compressor builds a dictionary of frequent strings so that the text can be
-replaced by *pointers into the dictionary*. Sift 2 does the reverse: it builds
+replaced by *pointers into the dictionary*. Sift does the reverse: it builds
 a dictionary of the words in the project, and each dictionary entry holds
 *pointers into the cached text*. A query is first compared against the
 dictionary; when its words are found there, only the pointed-to pieces of the
@@ -67,7 +67,7 @@ contain one of a small set of literals, plan on those literals (union);
 otherwise scan all chunks. A match is never allowed to cross a chunk
 boundary except across a line break, and chunks are cut on line breaks, so
 line-based matching per chunk is exact. Regexes that can match `\n` are
-rewritten/limited to single lines (same as Sift 1 (Python, see git history): matches are
+rewritten/limited to single lines (same as the earlier Python version: matches are
 reported per line).
 
 ### Freshness
@@ -78,7 +78,7 @@ scan it directly. Files that disappeared are dropped from results. After the
 search, if anything was stale, the server rebuilds the index in the
 background (unchanged files' text comes from the old cache, not disk).
 
-### Caching and memory (same logic as Sift 1 (Python, see git history))
+### Caching and memory (same logic as the earlier Python version)
 * **Everything ever seen is saved.** Every file the engine reads from disk
   (indexing, a stale/new file during a search, a file in a sub-folder search)
   is added to the cache and the index and persisted. Nothing read is thrown
@@ -96,24 +96,24 @@ background (unchanged files' text comes from the old cache, not disk).
   on demand. If no index exists yet, `open_folder` builds it (reading files
   from disk into memory as it goes) and saves it. Searches during loading
   work and use whatever is already loaded.
-* Settings mirror Sift 1: cache on/off, preload on folder open, keep on disk
+* Settings mirror the earlier Python version: cache on/off, preload on folder open, keep on disk
   between sessions, memory limit, cache folder, disk limit, compression level.
   `configure` carries these (`preload` and `persist` booleans added).
 
 ### On disk
 One index file per searched root, in the cache folder
-(`%LOCALAPPDATA%\Sift\Cache2` / `~/Library/Caches/Sift2` / `~/.cache/sift2`),
+(`%LOCALAPPDATA%\Sift\Index` / `~/Library/Caches/Sift/Index` / `~/.cache/sift/index`),
 name = hex of a 64-bit hash of the normalized root path + `.sidx`. The whole
 file is memory-mapped. Layout and versioning are documented in
 `docs/INDEX_FORMAT.md` (written by the engine author). LRU deletion keeps the
 folder under the disk limit (default 1 GB).
 
-## 2. Search semantics (same as Sift 1)
+## 2. Search semantics (same as the earlier Python version)
 * Options: `case` (match case), `word` (whole word), `regex`.
 * `include`: comma/space separated extensions or exact file names; empty =
   the built-in source/text list; `*` = every non-binary file.
 * `skip`: comma/space separated folder names never entered; empty = skip
-  nothing. Default = Sift 1's (Python, see git history) default excluded folders.
+  nothing. Default = the earlier Python version's default excluded folders.
 * Files with a NUL byte in the first 8 KiB are binary and skipped. Binary
   extensions are never opened. Max file size 32 MiB.
 * Text is decoded as UTF-8 (invalid sequences → U+FFFD), falling back to
@@ -199,5 +199,5 @@ rust/                 Cargo workspace
 app/                  .NET solution (Sift.sln)
   src/Sift.App/       Avalonia app (MVVM, CommunityToolkit.Mvvm)
   tests/Sift.App.Tests/ xUnit tests (view models, protocol client, highlighting)
-docs/                 DESIGN.md (this), INDEX_FORMAT.md, PROTOCOL.md, ARCHITECTURE.md, BUILDING.md
+docs/                 DESIGN.md (this), INDEX_FORMAT.md, PROTOCOL.md, ARCHITECTURE.md, TESTING.md
 ```

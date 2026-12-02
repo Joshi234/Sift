@@ -345,27 +345,27 @@ public class SettingsTests
     }
 
     [Fact]
-    public void Default_path_on_windows_is_appdata_Sift2()
+    public void Default_path_on_windows_is_appdata_Sift()
     {
         var env = new Dictionary<string, string> { ["APPDATA"] = @"C:\Users\x\AppData\Roaming" };
         var p = SettingsStore.DefaultPath(k => env.GetValueOrDefault(k), "windows");
-        Assert.Equal(Path.Combine(@"C:\Users\x\AppData\Roaming", "Sift2", "settings.json"), p);
+        Assert.Equal(Path.Combine(@"C:\Users\x\AppData\Roaming", "Sift", "settings.json"), p);
     }
 
     [Fact]
     public void Default_path_on_linux_honours_xdg_config_home()
     {
         var env = new Dictionary<string, string> { ["XDG_CONFIG_HOME"] = "/xdg", ["HOME"] = "/home/x" };
-        Assert.Equal(Path.Combine("/xdg", "Sift2", "settings.json"), SettingsStore.DefaultPath(k => env.GetValueOrDefault(k), "linux"));
+        Assert.Equal(Path.Combine("/xdg", "sift", "settings.json"), SettingsStore.DefaultPath(k => env.GetValueOrDefault(k), "linux"));
         env.Remove("XDG_CONFIG_HOME");
-        Assert.Equal(Path.Combine("/home/x", ".config", "Sift2", "settings.json"), SettingsStore.DefaultPath(k => env.GetValueOrDefault(k), "linux"));
+        Assert.Equal(Path.Combine("/home/x", ".config", "sift", "settings.json"), SettingsStore.DefaultPath(k => env.GetValueOrDefault(k), "linux"));
     }
 
     [Fact]
     public void Default_path_on_macos_uses_application_support()
     {
         var env = new Dictionary<string, string> { ["HOME"] = "/Users/x" };
-        Assert.Equal(Path.Combine("/Users/x", "Library", "Application Support", "Sift2", "settings.json"),
+        Assert.Equal(Path.Combine("/Users/x", "Library", "Application Support", "Sift", "settings.json"),
             SettingsStore.DefaultPath(k => env.GetValueOrDefault(k), "macos"));
     }
 

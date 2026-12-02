@@ -1,4 +1,4 @@
-//! Sift 2 search engine core.
+//! Sift search engine core.
 //!
 //! A dictionary index over zstd-compressed chunks of the project's text
 //! ("compression in reverse", see docs/DESIGN.md and docs/INDEX_FORMAT.md).

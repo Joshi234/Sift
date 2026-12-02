@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Sift 2 on Linux or macOS (Rust engine + Avalonia app).
+# Builds Sift on Linux or macOS (Rust engine + Avalonia app).
 #
 # Usage:
 #   ./build.sh               run all tests, then build

@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 pub const INDEX_EXT: &str = "sidx";
 
-/// Per-user cache folder (Windows: `%LOCALAPPDATA%\Sift\Cache2`, macOS:
-/// `~/Library/Caches/Sift2`, elsewhere `$XDG_CACHE_HOME/sift2` or `~/.cache/sift2`).
+/// Per-user cache folder (Windows: `%LOCALAPPDATA%\Sift\Index`, macOS:
+/// `~/Library/Caches/Sift/Index`, elsewhere `$XDG_CACHE_HOME/sift/index` or `~/.cache/sift/index`).
 pub fn default_cache_dir() -> PathBuf {
     let home = || {
         std::env::var_os("USERPROFILE")
@@ -20,15 +20,19 @@ pub fn default_cache_dir() -> PathBuf {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| home().join("AppData").join("Local"));
-        base.join("Sift").join("Cache2")
+        base.join("Sift").join("Index")
     } else if cfg!(target_os = "macos") {
-        home().join("Library").join("Caches").join("Sift2")
+        home()
+            .join("Library")
+            .join("Caches")
+            .join("Sift")
+            .join("Index")
     } else {
         let base = std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| home().join(".cache"));
-        base.join("sift2")
+        base.join("sift").join("index")
     }
 }
 
