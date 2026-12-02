@@ -231,12 +231,14 @@ Section "un.Sift" UnSecCore
 SectionEnd
 
 Section /o "un.Remove my settings" UnSecSettings
-  ; Saved folder, filters, window layout, chosen editor (QSettings).
+  ; Saved folder, filters, window layout, chosen editor (QSettings) and the file cache.
   DeleteRegKey HKCU "Software\Sift\Sift"
+  RMDir /r "$LOCALAPPDATA\Sift\Cache"
+  RMDir "$LOCALAPPDATA\Sift"
   DeleteRegKey /ifempty HKCU "Software\Sift"
 SectionEnd
 
 !insertmacro MUI_UNFUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${UnSecCore}     "Removes Sift, its shortcuts and the Explorer context menu."
-  !insertmacro MUI_DESCRIPTION_TEXT ${UnSecSettings} "Also deletes the saved folder, filters, window layout and editor choice."
+  !insertmacro MUI_DESCRIPTION_TEXT ${UnSecSettings} "Also deletes the saved folder, filters, window layout, editor choice and the file cache."
 !insertmacro MUI_UNFUNCTION_DESCRIPTION_END

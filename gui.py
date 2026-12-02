@@ -8,14 +8,17 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 
 from engine import (
     DEFAULT_EXCLUDED_DIRS, DEFAULT_EXTENSIONS, FileResult, LineHit, QueryError,
-    Search, SearchOptions, decode, parse_extensions, shutdown_pool, warm_pool,
+    Search, SearchOptions, decode, usable_cpus, worker_count, parse_extensions, shutdown_pool, warm_pool,
 )
+import engine
 
 import mdrender
+from cache import DEFAULT_DISK_LIMIT, DEFAULT_LEVEL, DEFAULT_MEMORY_LIMIT, MB, FileCache, default_cache_dir
 from highlight import COLORS, LazyHighlighter, lexer_for_path
 
 APP_NAME = "Sift"
@@ -29,7 +32,7 @@ IS_MAC = sys.platform == "darwin"
 # --------------------------------------------------------------------------- #
 
 from PySide6.QtCore import (
-    QAbstractItemModel, QDir, QModelIndex, QPoint, QRect, QRectF, QSettings,
+    QAbstractItemModel, QDir, QModelIndex, QPoint, QPointF, QRect, QRectF, QSettings,
     QSize, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
@@ -40,7 +43,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCompleter, QFileDialog, QFileSystemModel, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QPushButton,
-    QButtonGroup, QSplitter, QStackedWidget, QTextBrowser, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextEdit, QToolButton,
+    QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QMessageBox, QSpinBox, QSplitter, QStackedWidget, QTextBrowser, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTextEdit, QToolButton,
     QTreeView, QVBoxLayout, QWidget,
 )
 
@@ -77,7 +80,7 @@ TOKEN_QCOLORS = {k: QColor(v) for k, v in COLORS.items() if k not in ("text", "p
 def stylesheet(ui_font: str) -> str:
     return f"""
     * {{ font-family: "{ui_font}"; }}
-    QMainWindow, QWidget#root {{ background: {C.BG.name()}; }}
+    QMainWindow, QWidget#root, QDialog {{ background: {C.BG.name()}; }}
     QWidget {{ color: {C.TEXT.name()}; font-size: 9.5pt; }}
     QLabel#dim {{ color: {C.DIM.name()}; }}
     QLabel#fieldLabel {{ color: {C.DIM.name()}; font-size: 8.5pt; }}
@@ -89,6 +92,23 @@ def stylesheet(ui_font: str) -> str:
         selection-color: {C.BRIGHT.name()};
     }}
     QLineEdit:focus {{ border-color: {C.BUTTON.name()}; }}
+    QSpinBox {{
+        background: {C.INPUT.name()}; border: 1px solid {C.BORDER.name()};
+        border-radius: 5px; padding: 4px 6px; selection-background-color: {C.TEXT_SELECT.name()};
+    }}
+    QSpinBox:focus {{ border-color: {C.BUTTON.name()}; }}
+    QSpinBox::up-button, QSpinBox::down-button {{ width: 16px; border: none; background: transparent; }}
+    QCheckBox {{ spacing: 8px; }}
+    QCheckBox::indicator {{
+        width: 14px; height: 14px; border-radius: 3px;
+        border: 1px solid {C.BORDER.name()}; background: {C.INPUT.name()};
+    }}
+    QCheckBox::indicator:checked {{
+        background: {C.BUTTON.name()}; border-color: {C.BUTTON.name()}; image: url("{tick_icon_path()}");
+    }}
+    QCheckBox::indicator:disabled {{ background: {C.PANEL.name()}; }}
+    QCheckBox:disabled, QSpinBox:disabled, QLabel:disabled {{ color: {C.FAINT.name()}; }}
+    QLabel#sectionLabel {{ color: {C.BRIGHT.name()}; font-weight: 600; }}
     QLineEdit#query {{ font-size: 11pt; padding: 7px 10px; }}
     QLineEdit[invalid="true"] {{ border-color: {C.ERROR.name()}; }}
 
@@ -160,6 +180,54 @@ def stylesheet(ui_font: str) -> str:
     QStatusBar QLabel {{ padding: 0 6px; }}
     QToolTip {{ background: {C.BG.name()}; color: {C.TEXT.name()}; border: 1px solid {C.RULE.name()}; padding: 4px; }}
     """
+
+
+def tick_icon_path() -> str:
+    """A white tick PNG drawn with QPainter (no QtSvg needed) for the checkbox indicator."""
+    d = os.path.join(tempfile.gettempdir(), "sift-ui")
+    path = os.path.join(d, "tick.png")
+    try:
+        os.makedirs(d, exist_ok=True)
+        pm = QPixmap(28, 28)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor("#ffffff"), 3.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.drawPolyline([QPointF(6, 14.5), QPointF(11.5, 20), QPointF(22, 8)])
+        p.end()
+        pm.save(path, "PNG")
+    except OSError:
+        pass
+    return path.replace("\\", "/")
+
+
+def make_gear_icon(size: int = 64) -> QIcon:
+    """Gear drawn in code so it shows regardless of installed fonts."""
+    import math
+    icon = QIcon()
+    for col, mode in ((C.DIM, QIcon.Mode.Normal), (C.BRIGHT, QIcon.Mode.Active)):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        c = size / 2
+        pts = []
+        teeth = 8
+        for i in range(teeth * 4):
+            a = (i - 0.5) * 2 * math.pi / (teeth * 4)
+            r = size * (0.46 if (i % 4) in (1, 2) else 0.34)
+            pts.append(QPointF(c + r * math.cos(a), c + r * math.sin(a)))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawPolygon(pts)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        p.drawEllipse(QPointF(c, c), size * 0.14, size * 0.14)
+        p.end()
+        icon.addPixmap(pm, mode)
+    return icon
 
 
 def pick_font(candidates: list[str], fallback: QFont) -> str:
@@ -851,12 +919,277 @@ def _label(text, name="fieldLabel"):
     return l
 
 
+# --------------------------------------------------------------------------- #
+# File cache settings (the logic is Qt-free apart from the QSettings object passed in)
+# --------------------------------------------------------------------------- #
+
+CACHE_GROUP = "cache"
+MEMORY_MB_RANGE = (64, 65536)
+DISK_MB_RANGE = (16, 1048576)
+LEVEL_RANGE = (1, 9)
+
+
+def auto_workers() -> int:
+    """Search processes used when the setting is Auto: every usable core."""
+    n = usable_cpus()
+    return min(n, 61) if IS_WIN else n
+
+
+def max_workers() -> int:
+    n = usable_cpus() * 2
+    return min(n, 61) if IS_WIN else n
+
+
+def cache_defaults() -> dict:
+    return {
+        "enabled": True, "preload": True,
+        "memory_mb": DEFAULT_MEMORY_LIMIT // MB,
+        "persist": True, "cache_dir": default_cache_dir(),
+        "disk_mb": DEFAULT_DISK_LIMIT // MB, "level": DEFAULT_LEVEL,
+        "workers": 0,
+    }
+
+
+def _as_bool(v, default: bool) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    if isinstance(v, str):
+        t = v.strip().lower()
+        if t in ("true", "1", "yes", "on"):
+            return True
+        if t in ("false", "0", "no", "off"):
+            return False
+    return default
+
+
+def _as_int(v, lo: int, hi: int, default: int) -> int:
+    try:
+        n = int(float(str(v).strip()))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(lo, min(hi, n))
+
+
+def normalize_cache_settings(raw: dict) -> dict:
+    """Coerce a possibly messy dict (strings from an ini file, out-of-range numbers) into valid settings."""
+    d = cache_defaults()
+    out = {
+        "enabled": _as_bool(raw.get("enabled"), d["enabled"]),
+        "preload": _as_bool(raw.get("preload"), d["preload"]),
+        "persist": _as_bool(raw.get("persist"), d["persist"]),
+        "memory_mb": _as_int(raw.get("memory_mb"), *MEMORY_MB_RANGE, d["memory_mb"]),
+        "disk_mb": _as_int(raw.get("disk_mb"), *DISK_MB_RANGE, d["disk_mb"]),
+        "level": _as_int(raw.get("level"), *LEVEL_RANGE, d["level"]),
+        "workers": _as_int(raw.get("workers"), 0, max_workers(), 0),
+    }
+    folder = raw.get("cache_dir")
+    out["cache_dir"] = folder.strip() if isinstance(folder, str) and folder.strip() else d["cache_dir"]
+    return out
+
+
+def _key(k: str) -> str:
+    return "search/workers" if k == "workers" else f"{CACHE_GROUP}/{k}"
+
+
+def load_cache_settings(qs: QSettings) -> dict:
+    raw = {k: qs.value(_key(k)) for k in cache_defaults()}
+    return normalize_cache_settings(raw)
+
+
+def save_cache_settings(qs: QSettings, values: dict) -> None:
+    for k, v in normalize_cache_settings(values).items():
+        qs.setValue(_key(k), v)
+    qs.sync()
+
+
+def apply_worker_setting(n: int, warm: bool = False) -> None:
+    """Set the number of search processes (0 = all usable cores); optionally re-warm the pool."""
+    engine.set_worker_count(n)
+    if warm:
+        threading.Thread(target=warm_pool, daemon=True).start()
+
+
+def cache_kwargs(values: dict) -> dict:
+    """Settings -> FileCache constructor / configure() keyword arguments."""
+    return dict(enabled=values["enabled"], memory_limit=values["memory_mb"] * MB,
+                cache_dir=values["cache_dir"], disk_limit=values["disk_mb"] * MB,
+                persist=values["persist"], level=values["level"])
+
+
+def format_size(n: float) -> str:
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:,.0f} {unit}" if unit in ("B", "KB") else f"{n:,.1f} {unit}"
+        n /= 1024
+
+
+class CacheSettingsDialog(QDialog):
+    def __init__(self, parent, cache: FileCache, values: dict):
+        super().__init__(parent)
+        self.cache = cache
+        self.setWindowTitle("Settings")
+        self.setMinimumWidth(520)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setSpacing(10)
+        lay.addWidget(_label("Search", "sectionLabel"))
+        self.workers = QSpinBox()
+        self.workers.setRange(0, max_workers())
+        self.workers.setSpecialValueText(f"Auto ({auto_workers()} cores)")
+        self.workers.setToolTip("Number of search processes. Auto uses all usable cores.")
+        wrow = QHBoxLayout()
+        wrow.addWidget(_label("Search processes"))
+        wrow.addWidget(self.workers)
+        wrow.addStretch(1)
+        lay.addLayout(wrow)
+        lay.addSpacing(6)
+        lay.addWidget(_label("File cache", "sectionLabel"))
+        note = _label("Keeps file contents in memory so searches don't have to read every file from disk. "
+                      "The cache is saved compressed between sessions and checked against each file's last-edit time.", "dim")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+
+        self.enabled = QCheckBox("Enable file cache")
+        self.preload = QCheckBox("Preload when a folder is opened")
+        self.persist = QCheckBox("Keep cache on disk between sessions")
+        for w in (self.enabled, self.preload):
+            lay.addWidget(w)
+
+        self.memory = QSpinBox()
+        self.memory.setRange(*MEMORY_MB_RANGE)
+        self.memory.setSingleStep(256)
+        self.memory.setSuffix(" MB")
+        self.memory.setToolTip("Files beyond this limit are searched from disk as usual.")
+        self.disk = QSpinBox()
+        self.disk.setRange(*DISK_MB_RANGE)
+        self.disk.setSingleStep(256)
+        self.disk.setSuffix(" MB")
+        self.disk.setToolTip("When the cache folder grows beyond this, the oldest caches are deleted.")
+        self.level = QSpinBox()
+        self.level.setRange(*LEVEL_RANGE)
+        self.level.setToolTip("1 = fastest to write, 9 = smallest on disk.")
+
+        row = QHBoxLayout()
+        row.addWidget(_label("Memory limit"))
+        row.addWidget(self.memory)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        lay.addWidget(self.persist)
+
+        self.dir = QLineEdit()
+        self.browse_btn = QPushButton("Browse\u2026")
+        self.browse_btn.clicked.connect(self._browse)
+        self.reset_btn = QPushButton("Reset")
+        self.reset_btn.setToolTip("Use the default cache folder")
+        self.reset_btn.clicked.connect(lambda: self.dir.setText(default_cache_dir()))
+        lay.addWidget(_label("Cache folder"))
+        drow = QHBoxLayout()
+        drow.setSpacing(6)
+        drow.addWidget(self.dir, 1)
+        drow.addWidget(self.browse_btn)
+        drow.addWidget(self.reset_btn)
+        lay.addLayout(drow)
+
+        row = QHBoxLayout()
+        row.addWidget(_label("Disk cache limit"))
+        row.addWidget(self.disk)
+        row.addSpacing(16)
+        row.addWidget(_label("Compression level"))
+        row.addWidget(self.level)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        self.usage = _label("", "dim")
+        self.clear_btn = QPushButton("Clear disk cache")
+        self.clear_btn.clicked.connect(self._clear)
+        urow = QHBoxLayout()
+        urow.addWidget(self.usage, 1)
+        urow.addWidget(self.clear_btn)
+        lay.addSpacing(4)
+        lay.addLayout(urow)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addSpacing(6)
+        lay.addWidget(buttons)
+
+        self.enabled.toggled.connect(self._sync_enabled)
+        self.persist.toggled.connect(self._sync_enabled)
+        self.set_values(values)
+        self._update_usage()
+
+    def set_values(self, v: dict):
+        v = normalize_cache_settings(v)
+        self.enabled.setChecked(v["enabled"])
+        self.preload.setChecked(v["preload"])
+        self.memory.setValue(v["memory_mb"])
+        self.persist.setChecked(v["persist"])
+        self.dir.setText(v["cache_dir"])
+        self.dir.setCursorPosition(0)
+        self.disk.setValue(v["disk_mb"])
+        self.level.setValue(v["level"])
+        self.workers.setValue(v["workers"])
+        self._sync_enabled()
+
+    def values(self) -> dict:
+        return normalize_cache_settings({
+            "enabled": self.enabled.isChecked(), "preload": self.preload.isChecked(),
+            "memory_mb": self.memory.value(), "persist": self.persist.isChecked(),
+            "cache_dir": self.dir.text(), "disk_mb": self.disk.value(), "level": self.level.value(),
+            "workers": self.workers.value(),
+        })
+
+    def _sync_enabled(self, *_):
+        on = self.enabled.isChecked()
+        for w in (self.preload, self.memory, self.persist, self.level):
+            w.setEnabled(on)
+        disk_on = on and self.persist.isChecked()
+        for w in (self.dir, self.browse_btn, self.reset_btn, self.disk):
+            w.setEnabled(disk_on)
+
+    def _browse(self):
+        d = QFileDialog.getExistingDirectory(self, "Cache folder", self.dir.text() or os.path.expanduser("~"))
+        if d:
+            self.dir.setText(os.path.normpath(d))
+
+    def _update_usage(self):
+        st = self.cache.status()
+        try:
+            disk = self.cache.disk_usage()
+        except OSError:
+            disk = 0
+        self.usage.setText(f"In use: {format_size(st.bytes)} in memory ({st.files:,} files) \u00b7 "
+                           f"{format_size(disk)} on disk")
+
+    def _clear(self):
+        ok = QMessageBox.question(self, "Clear disk cache",
+                                  "Delete all saved caches from disk?\nThey are rebuilt the next time you open a folder.")
+        if ok == QMessageBox.StandardButton.Yes:
+            self.cache.clear_disk()
+            self._update_usage()
+
+
 class MainWindow(QMainWindow):
-    def __init__(self, initial_root: str | None = None):
+    def __init__(self, initial_root: str | None = None, settings: QSettings | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
-        self.settings = QSettings(APP_NAME, APP_NAME)
+        self.settings = settings if settings is not None else QSettings(APP_NAME, APP_NAME)
+        self.cache_settings = load_cache_settings(self.settings)
+        self.cache = FileCache(**cache_kwargs(self.cache_settings))
+        apply_worker_setting(self.cache_settings["workers"])      # before warm_pool() runs
+        self.preload_timer = QTimer(self)             # debounces folder edits
+        self.preload_timer.setSingleShot(True)
+        self.preload_timer.setInterval(400)
+        self.preload_timer.timeout.connect(self._preload_now)
+        self.cache_timer = QTimer(self)               # polls the cache status while it loads
+        self.cache_timer.setInterval(250)
+        self.cache_timer.timeout.connect(self._poll_cache)
         self.search: Search | None = None
         self.pattern: re.Pattern[str] | None = None
         self.editors = detect_editors()
@@ -907,6 +1240,14 @@ class MainWindow(QMainWindow):
         self.go.setMinimumWidth(92)
         self.go.clicked.connect(self._go_clicked)
         q_row.addWidget(self.go)
+        self.gear = QToolButton()
+        self.gear.setIcon(make_gear_icon())
+        self.gear.setIconSize(QSize(18, 18))
+        self.gear.setToolTip("Settings  (Ctrl+,)")
+        self.gear.setFixedSize(34, 34)
+        self.gear.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.gear.clicked.connect(self.open_settings)
+        q_row.addWidget(self.gear)
         outer.addLayout(q_row)
 
         # Scope row
@@ -924,6 +1265,7 @@ class MainWindow(QMainWindow):
         self.folder.returnPressed.connect(self.start_search)
         self.folder.textChanged.connect(lambda: self._set_invalid(self.folder, False))
         self.folder.textChanged.connect(self._update_title)
+        self.folder.textChanged.connect(lambda: self.preload_timer.start())
         s_row.addWidget(self.folder, 3)
         browse = QPushButton("Browse\u2026")
         browse.clicked.connect(self._browse)
@@ -937,6 +1279,7 @@ class MainWindow(QMainWindow):
                                 "Leave empty for the built-in list of source/text types.\n"
                                 "Use * to search every file that isn't binary.")
         self.include.returnPressed.connect(self.start_search)
+        self.include.editingFinished.connect(self._preload_now)
         s_row.addWidget(self.include, 2)
         s_row.addSpacing(10)
 
@@ -944,6 +1287,7 @@ class MainWindow(QMainWindow):
         self.exclude = QLineEdit()
         self.exclude.setToolTip("Folder names that are never entered.")
         self.exclude.returnPressed.connect(self.start_search)
+        self.exclude.editingFinished.connect(self._preload_now)
         s_row.addWidget(self.exclude, 2)
         outer.addLayout(s_row)
 
@@ -1045,10 +1389,13 @@ class MainWindow(QMainWindow):
         sb = self.statusBar()
         sb.setSizeGripEnabled(False)
         sb.addWidget(self.status, 1)
+        self.cache_label = _label("", "dim")
+        sb.addPermanentWidget(self.cache_label)
         sb.addPermanentWidget(self.timing)
 
         QShortcut(QKeySequence("Ctrl+F"), self, lambda: (self.query.setFocus(), self.query.selectAll()))
         QShortcut(QKeySequence("Ctrl+L"), self, lambda: (self.folder.setFocus(), self.folder.selectAll()))
+        QShortcut(QKeySequence("Ctrl+,"), self, self.open_settings)
         QShortcut(QKeySequence("Escape"), self, self._escape)
         QShortcut(QKeySequence("F4"), self, lambda: self._open_index(self.view.currentIndex()))
         QShortcut(QKeySequence("F8"), self, lambda: self._step(1))
@@ -1088,10 +1435,14 @@ class MainWindow(QMainWindow):
         (self.md_preview_btn if s.value("md_rendered", True, bool) else self.md_source_btn).setChecked(True)
         self.editor_index = min(s.value("editor", 0, int), len(self.editors) - 1)
         self._choose_editor(self.editor_index)
+        self._preload_now()
 
     def closeEvent(self, e):
         if self.search:
             self.search.cancel()
+        self.preload_timer.stop()
+        self.cache_timer.stop()
+        self.cache.close()          # saves to disk if there are unsaved changes
         shutdown_pool()
         s = self.settings
         s.setValue("geometry", self.saveGeometry())
@@ -1117,7 +1468,64 @@ class MainWindow(QMainWindow):
         d = QFileDialog.getExistingDirectory(self, "Folder to search", self.folder.text() or os.path.expanduser("~"))
         if d:
             self.folder.setText(os.path.normpath(d))
+            self._preload_now()
             self.query.setFocus()
+
+    # file cache ----------------------------------------------------------- #
+
+    def _walk_options(self, folder: str, query: str = "") -> SearchOptions:
+        """Options from the current Files / Skip fields and toggles (raises QueryError for a bad regex only at Search())."""
+        inc = self.include.text().strip()
+        exts = parse_extensions(inc) if inc else set(DEFAULT_EXTENSIONS)
+        names = exts if inc and exts is not None else None  # typed names like "Makefile" also work
+        excluded = {p.lower() for p in re.split(r"[,;\s]+", self.exclude.text()) if p}
+        return SearchOptions(root=folder, query=query, regex=self.t_regex.isChecked(),
+                             case_sensitive=self.t_case.isChecked(), whole_word=self.t_word.isChecked(),
+                             extensions=exts, filenames=names, excluded_dirs=excluded)
+
+    def _current_folder(self) -> str | None:
+        folder = os.path.expanduser(self.folder.text().strip().strip('"'))
+        return os.path.abspath(folder) if folder and os.path.isdir(folder) else None
+
+    def _preload_now(self):
+        """Start caching the folder in the field (if it exists and preloading is on)."""
+        self.preload_timer.stop()
+        folder = self._current_folder()
+        if folder and self.cache_settings["enabled"] and self.cache_settings["preload"]:
+            self.cache.open_folder(folder, self._walk_options(folder, "x"))
+        self._poll_cache()
+
+    def _poll_cache(self):
+        st = self.cache.status()
+        if st.state == "disabled" or (st.state == "idle" and not st.files):
+            text = ""
+        elif st.state == "loading":
+            text = f"Caching\u2026 {st.files:,} files"
+        elif st.full:
+            text = f"Memory cache full ({format_size(st.memory_limit)}) \u2013 rest read from disk"
+        else:
+            text = f"Cached {st.files:,} files \u00b7 {format_size(st.bytes)} in memory"
+        self.cache_label.setText(text)
+        if st.state == "loading":
+            if not self.cache_timer.isActive():
+                self.cache_timer.start()
+        else:
+            self.cache_timer.stop()
+
+    def open_settings(self):
+        dlg = CacheSettingsDialog(self, self.cache, self.cache_settings)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.apply_cache_settings(dlg.values())
+
+    def apply_cache_settings(self, values: dict):
+        old_workers = self.cache_settings.get("workers", 0)
+        self.cache_settings = normalize_cache_settings(values)
+        save_cache_settings(self.settings, self.cache_settings)
+        if self.cache_settings["workers"] != old_workers:
+            apply_worker_setting(self.cache_settings["workers"], warm=True)
+        self.cache.configure(**cache_kwargs(self.cache_settings))
+        self._preload_now()
 
     def _choose_editor(self, i):
         self.editor_index = i
@@ -1161,15 +1569,9 @@ class MainWindow(QMainWindow):
             return
         folder = os.path.abspath(folder)
 
-        inc = self.include.text().strip()
-        exts = parse_extensions(inc) if inc else set(DEFAULT_EXTENSIONS)
-        names = exts if inc and exts is not None else None  # typed names like "Makefile" also work
-        excluded = {p.lower() for p in re.split(r"[,;\s]+", self.exclude.text()) if p}
-        opts = SearchOptions(root=folder, query=query, regex=self.t_regex.isChecked(),
-                             case_sensitive=self.t_case.isChecked(), whole_word=self.t_word.isChecked(),
-                             extensions=exts, filenames=names, excluded_dirs=excluded)
+        opts = self._walk_options(folder, query)
         try:
-            self.search = Search(opts)
+            self.search = Search(opts, cache=self.cache)
         except QueryError as e:
             self._set_invalid(self.query, True, str(e))
             return
@@ -1233,9 +1635,11 @@ class MainWindow(QMainWindow):
             self._select_first()
         mb = st.bytes_read / (1024 * 1024)
         state = "Stopped. " if st.cancelled else ""
-        self.status.setText(f"{state}Searched {st.files_scanned:,} files ({mb:,.1f} MB)"
+        mem = f", {st.files_cached:,} from memory" if st.files_cached else ""
+        self.status.setText(f"{state}Searched {st.files_scanned:,} files ({mb:,.1f} MB{mem})"
                             + (f", {st.errors} unreadable" if st.errors else ""))
         self.timing.setText(f"{st.elapsed * 1000:,.0f} ms" if st.elapsed < 1 else f"{st.elapsed:,.2f} s")
+        self._poll_cache()
         if self.model.rowCount() == 0:
             self.view.placeholder = "No matches." if not st.cancelled else "Stopped."
             self.view.viewport().update()
@@ -1368,6 +1772,7 @@ class MainWindow(QMainWindow):
             p = url.toLocalFile()
             if p:
                 self.folder.setText(os.path.normpath(p if os.path.isdir(p) else os.path.dirname(p)))
+                self._preload_now()
                 self.query.setFocus()
                 break
 

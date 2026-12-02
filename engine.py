@@ -29,6 +29,7 @@ import multiprocessing
 import os
 import queue
 import re
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -348,6 +349,10 @@ def _matcher(key: tuple):
     return m
 
 
+_UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
+MAX_RUN = 8 * 1024 * 1024        # largest stretch of cached bytes checked in one go
+
+
 def scan_batch(items: list, key: tuple, per_file_limit: int, live: tuple = ()):
     """Scan a batch of files.
 
@@ -356,41 +361,76 @@ def scan_batch(items: list, key: tuple, per_file_limit: int, live: tuple = ()):
     the file cache. `live` names the cache segments that currently exist, so a
     worker can let go of segments the cache has retired.
 
+    Cached files sit next to each other in memory in walk order, so runs of
+    adjacent files are copied out in one piece and the prefilter runs once
+    over the whole run: for a rare query, dozens of files are rejected with a
+    single C-level scan. (Concatenating can only add false positives, which
+    the per-file check below removes.)
+
     Returns (results, scanned, bytes, binary, errors, cached).
     """
     pattern, prefilter = _matcher(key)
     results = []
-    scanned = nbytes = binary = errors = cached = 0
+    counts = [0, 0, 0, 0, 0]          # scanned, bytes, binary, errors, cached
     if live is not None:
         _release_segments(live)
-    for item in items:
-        data = None
-        if type(item) is tuple:
-            path = item[0]
-            data = _cached_bytes(item)
-            if data is not None:
-                cached += 1
-        else:
-            path = item
-        if data is None:
-            try:
-                with open(path, "rb") as fh:
-                    data = fh.read()
-            except OSError:
-                errors += 1
-                continue
-        scanned += 1
-        nbytes += len(data)
-        if prefilter is not None and data[:2] not in (b"\xff\xfe", b"\xfe\xff") and not prefilter(data):
-            continue
+
+    def scan(path: str, data: bytes):
+        counts[0] += 1
+        counts[1] += len(data)
+        if prefilter is not None and data[:2] not in _UTF16_BOMS and not prefilter(data):
+            return
         text = decode(data)
         if text is None:
-            binary += 1
-            continue
+            counts[2] += 1
+            return
         hits, count, truncated = find_hits(text, pattern, per_file_limit)
         if hits:
             results.append(FileResult(path, hits, count, truncated))
-    return results, scanned, nbytes, binary, errors, cached
+
+    def from_disk(path: str):
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            counts[3] += 1
+            return
+        scan(path, data)
+
+    def flush(run: list):
+        _p, seg, start, _n = run[0]
+        _p, _s, last_off, last_n = run[-1]
+        chunk = _cached_range(seg, start, last_off + last_n)
+        if chunk is None:                       # segment gone: use the disk
+            for item in run:
+                from_disk(item[0])
+            return
+        counts[4] += len(run)
+        if prefilter is not None and len(run) > 1 and not prefilter(chunk):
+            if not any(chunk[off - start:off - start + 2] in _UTF16_BOMS for _p, _s, off, _n in run):
+                counts[0] += len(run)
+                counts[1] += len(chunk)
+                return
+        for path, _s, off, n in run:
+            scan(path, chunk[off - start:off - start + n])
+
+    run: list = []
+    for item in items:
+        if type(item) is tuple:
+            if run:
+                _p, seg, off, n = run[-1]
+                if item[1] != seg or item[2] != off + n or item[2] + item[3] - run[0][2] > MAX_RUN:
+                    flush(run)
+                    run = []
+            run.append(item)
+        else:
+            if run:
+                flush(run)
+                run = []
+            from_disk(item)
+    if run:
+        flush(run)
+    return (results, *counts)
 
 
 # Shared-memory segments of the file cache this process has mapped.
@@ -398,8 +438,7 @@ _segments: dict = {}
 _segments_live: tuple = ()
 
 
-def _cached_bytes(item) -> bytes | None:
-    _path, name, off, n = item
+def _cached_range(name: str, start: int, end: int) -> bytes | None:
     shm = _segments.get(name)
     if shm is None:
         try:
@@ -409,7 +448,7 @@ def _cached_bytes(item) -> bytes | None:
             return None                  # segment gone: fall back to the disk
         _segments[name] = shm
     try:
-        return bytes(shm.buf[off:off + n])
+        return bytes(shm.buf[start:end])
     except Exception:
         return None
 
@@ -445,8 +484,42 @@ _pool: cf.Executor | None = None
 _pool_lock = threading.Lock()
 
 
+def usable_cpus() -> int:
+    """Cores this process may run on (respects affinity masks and container limits)."""
+    n = None
+    if hasattr(os, "process_cpu_count"):          # 3.13+
+        n = os.process_cpu_count()
+    elif hasattr(os, "sched_getaffinity"):
+        try:
+            n = len(os.sched_getaffinity(0))
+        except OSError:
+            n = None
+    return max(1, n or os.cpu_count() or 4)
+
+
+# Windows' ProcessPoolExecutor can't wait on more than 61 worker handles.
+_MAX_WINDOWS_WORKERS = 61
+
+
+_worker_override = 0     # 0 = one per usable core
+
+
+def set_worker_count(n: int) -> None:
+    """Use `n` search processes (0 = all usable cores). Restarts the pool if it changes."""
+    global _worker_override
+    n = max(0, int(n))
+    if n != _worker_override:
+        _worker_override = n
+        shutdown_pool()
+
+
 def worker_count() -> int:
-    return max(1, min(32, os.cpu_count() or 4))
+    """One search worker process per usable core: searching is CPU-bound once
+    files are in memory, so every core gets a share of the batches."""
+    n = _worker_override or usable_cpus()
+    if sys.platform == "win32":
+        n = min(n, _MAX_WINDOWS_WORKERS)
+    return n
 
 
 def get_pool(kind: str = "process") -> cf.Executor:
@@ -461,7 +534,7 @@ def get_pool(kind: str = "process") -> cf.Executor:
                 except (OSError, NotImplementedError):
                     _pool = None
             if _pool is None:
-                _pool = cf.ThreadPoolExecutor(max_workers=min(16, worker_count() + 4))
+                _pool = cf.ThreadPoolExecutor(max_workers=worker_count() + 4)
         return _pool
 
 
@@ -613,20 +686,24 @@ class Search:
         misses = self.cache_misses
         batch: list = []
         batch_bytes = 0
+        weight = 0          # disk files count 4, cached ones 1: they need no I/O to overlap
         for path, size, mtime in walk_files(opts, self._cancel):
             if lookup is not None:
                 loc = lookup(path, size, mtime)
                 if loc is None:
                     misses.append((path, size, mtime))
                     batch.append(path)
+                    weight += 4
                 else:
                     batch.append(loc)
+                    weight += 1
             else:
                 batch.append(path)
+                weight += 4
             batch_bytes += size
-            if len(batch) >= self.BATCH_FILES or batch_bytes >= self.BATCH_BYTES:
+            if weight >= self.BATCH_FILES * 4 or batch_bytes >= self.BATCH_BYTES:
                 submit(batch)
-                batch, batch_bytes = [], 0
+                batch, batch_bytes, weight = [], 0, 0
         if batch and not self._cancel.is_set():
             submit(batch)
 

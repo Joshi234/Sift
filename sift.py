@@ -29,6 +29,8 @@ def run_cli(argv: list[str]) -> int:
     p.add_argument("-w", "--word", action="store_true", help="whole word")
     p.add_argument("-r", "--regex", action="store_true", help="treat query as a regular expression")
     p.add_argument("-i", "--include", default="", help="extensions, e.g. 'cs,json'  ('*' = any text file)")
+    p.add_argument("--cache", action="store_true", help="use the file cache (preload, persist to disk)")
+    p.add_argument("--cache-dir", default=None, help="folder for the on-disk cache (implies --cache)")
     a = p.parse_args(argv)
 
     opts = SearchOptions(
@@ -38,17 +40,29 @@ def run_cli(argv: list[str]) -> int:
     )
     if a.include and opts.extensions is not None:
         opts.filenames = opts.extensions
+    cache = None
+    if a.cache or a.cache_dir:
+        from cache import FileCache
+        cache = FileCache(cache_dir=a.cache_dir, persist=True)
+        cache.open_folder(opts.root, opts)
+        cache.wait_idle()
     try:
-        results, stats = search_blocking(opts)
+        results, stats = search_blocking(opts, cache=cache)
     except QueryError as e:
         print(e, file=sys.stderr)
         return 2
+    finally:
+        if cache is not None:
+            cache.wait_idle()
+            cache.close()
     for r in results:
         rel = os.path.relpath(r.path, opts.root)
         for h in r.hits:
             print(f"{rel}:{h.line}:{h.column}: {h.text}")
     print(f"\n{stats.matches} matches in {stats.files_matched} files "
-          f"({stats.files_scanned} searched, {stats.elapsed:.2f}s)", file=sys.stderr)
+          f"({stats.files_scanned} searched"
+          + (f", {stats.files_cached} from memory" if cache is not None else "")
+          + f", {stats.elapsed:.2f}s)", file=sys.stderr)
     return 0 if results else 1
 
 

@@ -78,6 +78,18 @@ _WINDOWS = os.name == "nt"
 # Locations
 # --------------------------------------------------------------------------- #
 
+_CASE_SENSITIVE_FS = os.path.normcase("A") == "A"   # False on Windows
+
+
+def _threads(io: bool = False) -> int:
+    """Threads for compressing / decompressing / reading: all usable cores.
+    zlib and file reads release the GIL, so these really run in parallel;
+    disk reads get twice as many to keep the drive's queue full."""
+    from engine import usable_cpus
+    n = usable_cpus()
+    return max(4, n * 2) if io else max(2, n)
+
+
 def default_cache_dir() -> str:
     """Static per-user location of the pack files (the user may override it)."""
     if _WINDOWS:
@@ -156,7 +168,28 @@ class MemoryStore:
 
     def put(self, data) -> tuple[str, int, int] | None:
         """Copy `data` in. Returns (segment, offset, length), or None if the memory limit would be exceeded."""
-        n = len(data)
+        loc = self.reserve(len(data))
+        if loc is not None and not self.write(loc, data):
+            return None
+        return loc
+
+    def write(self, loc: tuple[str, int, int], data) -> bool:
+        """Fill space handed out by reserve(). False if the store was released meanwhile."""
+        name, off, n = loc
+        assert len(data) == n
+        with self._lock:
+            if self._closed:
+                return False
+            self.segments[name].buf[off:off + n] = data
+            return True
+
+    def reserve(self, n: int) -> tuple[str, int, int] | None:
+        """Allocate n bytes without filling them, or None if the memory limit would be exceeded.
+
+        Preloading reserves space for every file in walk order first and fills
+        it in parallel afterwards, so files a search visits one after another
+        sit next to each other in memory (the search prefilters such runs in
+        one pass)."""
         if n == 0:
             return None
         with self._lock:
@@ -181,7 +214,6 @@ class MemoryStore:
                 self.allocated += size
                 self._cur, self._cur_used = shm.name, 0
             name, off = self._cur, self._cur_used
-            self.segments[name].buf[off:off + n] = data
             self._cur_used += n
             self.used += n
             return name, off, n
@@ -385,7 +417,7 @@ def write_pack(path: str, root: str, entries: list, read, level: int = DEFAULT_L
     all unchanged; if less than half the data can be reused the dictionary is
     retrained and everything is rebuilt.
     """
-    workers = workers or max(2, min(8, os.cpu_count() or 2))
+    workers = workers or _threads()
     cur = {rel: (size, mtime, ref) for rel, size, mtime, ref in entries}
     zdict = b""
     reused: list[int] = []                      # old block indices copied verbatim
@@ -648,8 +680,10 @@ class FileCache:
 
     def lookup(self, path: str, size: int, mtime_ns: int):
         """(path, segment, offset, length) if the file is cached and unchanged, else None."""
-        with self._lock:
-            e = self._index.get(os.path.normcase(path))
+        # Runs once per file on every search, so no lock: dict.get is atomic,
+        # entries are immutable tuples and the index is only ever replaced or
+        # updated key by key. normcase is a no-op outside Windows; skip the call.
+        e = self._index.get(path if _CASE_SENSITIVE_FS else os.path.normcase(path))
         if e is not None and e[0] == size and e[1] == mtime_ns:
             return path, e[2], e[3], e[4]
         return None
@@ -873,8 +907,9 @@ class FileCache:
 
     # -- load from disk / pack -------------------------------------------------- #
 
-    def _load_disk(self, items: list, cancel: threading.Event) -> int:
-        """Read files from disk into memory (thread pool). Returns how many were cached."""
+    def _load_disk(self, items: list, cancel: threading.Event, slots: dict | None = None) -> int:
+        """Read files from disk into memory (thread pool). Returns how many were cached.
+        `slots` maps path -> space reserved for it; without it space is allocated as files arrive."""
         store = self._get_store()
 
         def task(chunk):
@@ -889,19 +924,25 @@ class FileCache:
                     continue
                 if len(data) != size:             # changed while we were looking: leave it uncached
                     continue
-                loc = store.put(data)
+                if slots is None:
+                    loc = store.put(data)
+                else:
+                    loc = slots.pop(path, None)
+                    if loc is not None and not store.write(loc, data):
+                        loc = None
                 if loc is None:
                     continue
                 self._publish(store, os.path.normcase(path), path, size, mtime, loc)
                 n += 1
             return n
 
-        threads = min(16, max(4, (os.cpu_count() or 4) * 2))
+        threads = _threads(io=True)
         chunks = [items[i:i + 32] for i in range(0, len(items), 32)]
         with ThreadPoolExecutor(threads) as ex:
             return sum(ex.map(task, chunks))
 
-    def _load_pack(self, pack: Pack, groups: dict, cancel: threading.Event) -> tuple[int, list]:
+    def _load_pack(self, pack: Pack, groups: dict, cancel: threading.Event,
+                   slots: dict) -> tuple[int, list]:
         """Fill memory from decompressed pack blocks. groups: block -> [(path, size, mtime, off)].
         Returns (cached, items that must be read from disk instead because a block was bad)."""
         store = self._get_store()
@@ -920,14 +961,14 @@ class FileCache:
                 return 0
             n = 0
             for path, size, mtime, off in files:
-                loc = store.put(memoryview(block)[off:off + size])
-                if loc is None:
+                loc = slots.pop(path, None)
+                if loc is None or not store.write(loc, memoryview(block)[off:off + size]):
                     continue
                 self._publish(store, os.path.normcase(path), path, size, mtime, loc)
                 n += 1
             return n
 
-        threads = max(2, min(16, os.cpu_count() or 2))
+        threads = _threads()
         with ThreadPoolExecutor(threads) as ex:
             cached = sum(ex.map(task, sorted(groups.items())))
         if corrupt:
@@ -1024,18 +1065,36 @@ class FileCache:
             if any(r not in rels for r in pack.files):
                 changed = True                    # pack has files that no longer exist
 
+        # Reserve memory in walk order (see MemoryStore.reserve), then fill it.
+        store = self._get_store()
+        slots: dict = {}
+        for path, size, _mtime in need:
+            loc = store.reserve(size)
+            if loc is None:
+                break                             # memory limit: the rest is read from disk when searched
+            slots[path] = loc
+        groups = {b: [f for f in fs if f[0] in slots] for b, fs in groups.items()}
+        groups = {b: fs for b, fs in groups.items() if fs}
+        from_disk = [f for f in from_disk if f[0] in slots]
+
         if groups:
-            n, failed = self._load_pack(pack, groups, cancel)
+            n, failed = self._load_pack(pack, groups, cancel, slots)
             self._from_pack += n
             from_disk.extend(failed)
             if failed:
                 changed = True
-        pack = None                               # free the compressed copy
+                try:                              # a bad block would otherwise be copied verbatim by the
+                    os.remove(pack_file)          # incremental save and the pack would stay damaged
+                except OSError:
+                    pass
+        pack = None                             # free the compressed copy
         if cancel.is_set():
             return
         if from_disk:
-            self._from_disk += self._load_disk(from_disk, cancel)
+            self._from_disk += self._load_disk(from_disk, cancel, slots)
             changed = True
+        for loc in slots.values():                # reserved but never filled (unreadable, changed)
+            store.discard(loc[2])
         if cancel.is_set():
             return                                # partial cache: never written over a good pack
         if changed:
