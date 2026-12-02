@@ -8,7 +8,15 @@
 ; Installs per user (no admin prompt) into %LOCALAPPDATA%\Programs\Sift,
 ; like VS Code's user installer. Everything goes under HKCU.
 
-Target amd64-unicode    ; Sift is 64-bit only, so the installer is too
+; Sift is 64-bit only, so the installer is too when this NSIS has 64-bit stubs.
+; The standard NSIS download (and CI's) only ships 32-bit stubs; a 32-bit
+; installer works the same here since everything goes to per-user locations
+; (HKCU, %LOCALAPPDATA%) that Windows doesn't redirect for 32-bit programs.
+!if /FileExists "${NSISDIR}\Stubs\zlib-amd64-unicode"
+  Target amd64-unicode
+!else
+  Target x86-unicode
+!endif
 ManifestDPIAware true
 SetCompressor /SOLID lzma
 
