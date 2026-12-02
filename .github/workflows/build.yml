@@ -13,6 +13,8 @@ jobs:
   windows:
     name: Windows build
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     env:
       QT_QPA_PLATFORM: offscreen
 
@@ -34,6 +36,7 @@ jobs:
         run: python tools/run_tests.py
 
       - name: Determine version
+        id: version
         shell: pwsh
         run: |
           if ($env:GITHUB_REF_TYPE -eq "tag") {
@@ -44,6 +47,7 @@ jobs:
             $version = $line.Matches[0].Groups[1].Value
           }
           "SIFT_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Version: $version"
 
       - name: Build portable exe (onefile)
@@ -82,34 +86,75 @@ jobs:
           path: dist/Sift-Setup-*.exe
           if-no-files-found: error
 
+  # Every build publishes a release. The notes are the commit messages since
+  # the previous release. A pushed v* tag is used as-is; otherwise the tag is
+  # v<version>-build.<run number>, so each build gets its own release.
   release:
     name: GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-      - name: Download portable exe
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # full history + tags for the changelog
+
+      - name: Pick tag and collect commit messages
+        id: notes
+        env:
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+            PREV=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          else
+            TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}"
+            PREV=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)
+          fi
+          RANGE="${PREV:+$PREV..}HEAD"
+          {
+            echo "## Changes${PREV:+ since $PREV}"
+            echo
+            git log "$RANGE" --no-merges --pretty=format:'- %s (%h)'
+            echo
+          } > notes.md
+          cat notes.md
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
         with:
           name: Sift-Portable
           path: release/portable
 
-      - name: Download installer
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: Sift-Setup
           path: release/setup
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: Sift-Linux
+          path: release/linux
+
+      - name: Name release files
+        run: |
+          mv release/portable/Sift.exe release/Sift-Portable.exe
+          mv release/setup/Sift-Setup-*.exe release/
+          mv release/linux/Sift release/Sift-Linux
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.notes.outputs.tag }}
+          name: Sift ${{ steps.notes.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          body_path: notes.md
           files: |
-            release/portable/Sift.exe
-            release/setup/Sift-Setup-*.exe
-          generate_release_notes: true
+            release/Sift-Portable.exe
+            release/Sift-Setup-*.exe
+            release/Sift-Linux
 
   linux:
     name: Linux build
