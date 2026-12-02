@@ -143,17 +143,29 @@ jobs:
           mv release/setup/Sift-Setup-*.exe release/
           mv release/linux/Sift release/Sift-Linux
 
+      # Tag with git, then release with gh: errors from a refused push say
+      # exactly what is missing, unlike the release API's bare 403.
+      - name: Create tag
+        if: github.ref_type != 'tag'
+        env:
+          TAG: ${{ steps.notes.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Sift $TAG" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+
       - name: Create release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.notes.outputs.tag }}
-          name: Sift ${{ steps.notes.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          body_path: notes.md
-          files: |
-            release/Sift-Portable.exe
-            release/Sift-Setup-*.exe
-            release/Sift-Linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.notes.outputs.tag }}
+        run: |
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Sift $TAG" \
+            --notes-file notes.md \
+            --verify-tag \
+            release/Sift-Portable.exe release/Sift-Setup-*.exe release/Sift-Linux
 
   linux:
     name: Linux build
