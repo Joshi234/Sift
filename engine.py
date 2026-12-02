@@ -138,7 +138,7 @@ class SearchStats:
     skipped_binary: int = 0
     errors: int = 0
     files_cached: int = 0           # files served from the in-memory cache
-    worker_cpu: float = 0.0         # CPU seconds spent by directory tasks in the workers
+    worker_cpu: float = 0.0         # CPU seconds of directory tasks in the workers (coarse on Windows)
     elapsed: float = 0.0
     cancelled: bool = False
 

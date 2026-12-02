@@ -2103,8 +2103,10 @@ def test_dirs_cached_search_is_identical_process_and_thread_pool():
                 st = _same_as_plain(root, c, ex)
                 assert st.errors == 0
             res, st = search_blocking(opts_for(root), executor=proc_pool(), cache=c)
-            assert st.files_cached == st.files_scanned > 0 and st.worker_cpu > 0
-            assert not c.wait_idle(0.0) or True
+            assert st.files_cached == st.files_scanned > 0, st
+            # Diagnostic only: Windows' thread clock ticks in ~15.6 ms steps,
+            # so a tiny tree can legitimately measure 0.
+            assert st.worker_cpu >= 0, st
 
 
 def test_dirs_new_directory_after_preload():
