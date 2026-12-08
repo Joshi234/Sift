@@ -31,10 +31,19 @@ namespace Sift.VisualStudio.Core
         }
 
         private bool _isSelected;
+        private bool _isExpanded;
+
         public bool IsSelected
         {
             get { return _isSelected; }
             set { if (_isSelected != value) { _isSelected = value; Raise("IsSelected"); } }
+        }
+
+        /// <summary>Bound by the tree item style; only file nodes are ever expanded.</summary>
+        public bool IsExpanded
+        {
+            get { return _isExpanded; }
+            set { if (_isExpanded != value) { _isExpanded = value; Raise("IsExpanded"); } }
         }
     }
 
@@ -80,10 +89,10 @@ namespace Sift.VisualStudio.Core
     {
         private int _matches;
         private bool _truncated;
-        private bool _isExpanded = true;
 
         public FileNode(string fullPath, string relativePath)
         {
+            IsExpanded = true;
             FullPath = fullPath;
             RelativePath = relativePath;
             Lines = new BulkObservableCollection<LineNode>();
@@ -100,12 +109,6 @@ namespace Sift.VisualStudio.Core
         public string CountText
         {
             get { return _matches.ToString(CultureInfo.InvariantCulture) + (_truncated ? ", truncated" : ""); }
-        }
-
-        public bool IsExpanded
-        {
-            get { return _isExpanded; }
-            set { if (_isExpanded != value) { _isExpanded = value; Raise("IsExpanded"); } }
         }
 
         internal void Update(int matches, bool truncated)
