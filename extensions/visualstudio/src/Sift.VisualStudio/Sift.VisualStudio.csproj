@@ -134,5 +134,14 @@
   </ItemGroup>
 
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
-  <Import Project="$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets" Condition="'$(VSToolsPath)' != ''" />
+  <!-- Exists(): WPF's temporary markup-compile project (*_wpftmp.csproj) does not import the NuGet
+       props, so there VSToolsPath is MSBuild's default folder, which may not have the VSSDK targets.
+       That project only compiles a temporary assembly and does not need them. -->
+  <Import Project="$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets" Condition="'$(VSToolsPath)' != '' and Exists('$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets')" />
+  <!-- Without the VSSDK targets the build would "succeed" without a .vsix. The WPF temporary project
+       (*_wpftmp) is exempt, see the Import above. -->
+  <Target Name="SiftCheckVsSdk" BeforeTargets="Build"
+          Condition="!Exists('$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets') and !$(MSBuildProjectName.EndsWith('_wpftmp'))">
+    <Error Text="Microsoft.VsSDK.targets not found under VSToolsPath '$(VSToolsPath)'. Restore first (msbuild /restore) so the Microsoft.VSSDK.BuildTools package sets VSToolsPath." />
+  </Target>
 </Project>
