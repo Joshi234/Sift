@@ -75,6 +75,14 @@ jobs:
           path: dist/Sift-Setup-*.exe
           if-no-files-found: error
 
+      # The bare engine, bundled into the editor extensions below.
+      - name: Upload engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-win32-x64
+          path: rust/target/release/sift-engine.exe
+          if-no-files-found: error
+
   unix:
     name: ${{ matrix.name }} build
     runs-on: ${{ matrix.os }}
@@ -86,9 +94,11 @@ jobs:
           - name: Linux
             os: ubuntu-latest
             rid: linux-x64
+            vsce: linux-x64        # VS Code platform target
           - name: macOS
             os: macos-latest   # Apple silicon
             rid: osx-arm64
+            vsce: darwin-arm64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -110,13 +120,107 @@ jobs:
           name: Sift-${{ matrix.rid }}
           path: dist/Sift-${{ matrix.rid }}.tar.gz
           if-no-files-found: error
+      - name: Upload engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-${{ matrix.vsce }}
+          path: rust/target/release/sift-engine
+          if-no-files-found: error
+
+  # One VSIX per platform, each with that platform's sift-engine inside.
+  vscode:
+    name: VS Code extension
+    needs: [windows, unix]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: extensions/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: engine-*
+          path: engines
+      - name: Install, compile and test
+        run: |
+          npm ci
+          npm run compile
+          chmod +x "$GITHUB_WORKSPACE/engines/engine-linux-x64/sift-engine"
+          SIFT_ENGINE="$GITHUB_WORKSPACE/engines/engine-linux-x64/sift-engine" npm test
+      - name: Package a VSIX per platform
+        env:
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          OUT="$GITHUB_WORKSPACE/dist/vscode"
+          mkdir -p "$OUT"
+          for target in win32-x64 linux-x64 darwin-arm64; do
+            rm -rf bin && mkdir bin
+            if [ "$target" = win32-x64 ]; then exe=sift-engine.exe; else exe=sift-engine; fi
+            cp "$GITHUB_WORKSPACE/engines/engine-$target/$exe" "bin/$exe"
+            chmod +x "bin/$exe"
+            npx vsce package --target "$target" --out "$OUT/Sift-VSCode-$target-$VERSION.vsix"
+          done
+          ls -l "$OUT"
+      - name: Upload VSIX files
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sift-VSCode
+          path: dist/vscode/*.vsix
+          if-no-files-found: error
+
+  visualstudio:
+    name: Visual Studio extension
+    needs: [windows]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-win32-x64
+          path: extensions/visualstudio/src/Sift.VisualStudio/Engine
+      - name: Set extension version
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.windows.outputs.version }}
+        run: |
+          # A VSIX version must be numeric (1.2.3[.4]): drop any -suffix.
+          $v = ($env:VERSION -split '[-+]')[0]
+          $manifest = "extensions/visualstudio/src/Sift.VisualStudio/source.extension.vsixmanifest"
+          $xml = Get-Content $manifest -Raw
+          $xml = [regex]::Replace($xml, '(<Identity\b[^>]*\bVersion=")[^"]*(")', "`${1}$v`${2}")
+          Set-Content -Path $manifest -Value $xml -Encoding utf8 -NoNewline
+          Select-String -Path $manifest -Pattern '<Identity'
+          "VSIX_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build VSIX
+        shell: cmd
+        run: msbuild extensions\visualstudio\Sift.VisualStudio.sln /restore /p:Configuration=Release /p:DeployExtension=false /v:minimal || exit /b 1
+      - name: Name VSIX
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item extensions/visualstudio/src/Sift.VisualStudio/bin/Release/Sift.VisualStudio.vsix "dist/Sift-VisualStudio-$env:VSIX_VERSION.vsix"
+      - name: Upload VSIX
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sift-VisualStudio
+          path: dist/Sift-VisualStudio-*.vsix
+          if-no-files-found: error
 
   # Every manual build publishes a release. The notes are the commit messages
   # since the previous release. Run on a v* tag, that tag is used; otherwise
   # the tag is v<version>-build.<run number>, so each build gets its own release.
   release:
     name: GitHub release
-    needs: [windows, unix]
+    needs: [windows, unix, vscode, visualstudio]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -150,6 +254,7 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       # Each artifact lands in its own folder; flatten them into release/.
+      # The engine-* artifacts are only inputs to the extensions.
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -157,7 +262,8 @@ jobs:
       - name: Collect release files
         run: |
           mkdir release
-          find artifacts -type f \( -name '*.zip' -o -name '*.exe' -o -name '*.tar.gz' \) -exec mv {} release/ \;
+          find artifacts -path 'artifacts/engine-*' -prune -o -type f \
+            \( -name '*.zip' -o -name '*.exe' -o -name '*.tar.gz' -o -name '*.vsix' \) -exec mv {} release/ \;
           ls -l release
 
       # Tag with git, then release with gh: errors from a refused push say
