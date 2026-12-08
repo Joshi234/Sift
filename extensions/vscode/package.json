@@ -1,0 +1,134 @@
+{
+  "name": "sift-vscode",
+  "displayName": "Sift",
+  "description": "Fast find-in-files powered by the Sift search engine, with a persistent index.",
+  "version": "2.0.0",
+  "publisher": "sift",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/joshi234/sift"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Other"],
+  "keywords": ["search", "find in files", "grep", "fast", "index"],
+  "icon": "media/icon.png",
+  "main": "./dist/extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "sift", "title": "Sift", "icon": "media/sift.svg" }
+      ]
+    },
+    "views": {
+      "sift": [
+        { "type": "webview", "id": "sift.searchView", "name": "Search" },
+        { "id": "sift.results", "name": "Results" }
+      ]
+    },
+    "viewsWelcome": [
+      { "view": "sift.results", "contents": "Type a query above and press Enter to search." }
+    ],
+    "commands": [
+      { "command": "sift.search", "title": "Search in Files", "category": "Sift", "icon": "$(search)" },
+      { "command": "sift.searchInFolder", "title": "Search with Sift", "category": "Sift" },
+      { "command": "sift.stop", "title": "Stop", "category": "Sift", "icon": "$(debug-stop)" },
+      { "command": "sift.clear", "title": "Clear Results", "category": "Sift", "icon": "$(clear-all)" },
+      { "command": "sift.nextMatch", "title": "Next Match", "category": "Sift", "icon": "$(arrow-down)" },
+      { "command": "sift.previousMatch", "title": "Previous Match", "category": "Sift", "icon": "$(arrow-up)" },
+      { "command": "sift.collapseAll", "title": "Collapse All", "category": "Sift", "icon": "$(collapse-all)" },
+      { "command": "sift.copyPath", "title": "Copy Path", "category": "Sift" },
+      { "command": "sift.rebuildIndex", "title": "Rebuild Index", "category": "Sift" }
+    ],
+    "keybindings": [
+      { "command": "sift.search", "key": "ctrl+alt+f", "mac": "cmd+alt+f" },
+      { "command": "sift.nextMatch", "key": "f4", "when": "focusedView == sift.results" },
+      { "command": "sift.previousMatch", "key": "shift+f4", "when": "focusedView == sift.results" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "sift.searchInFolder", "when": "false" },
+        { "command": "sift.copyPath", "when": "false" },
+        { "command": "sift.collapseAll", "when": "false" }
+      ],
+      "explorer/context": [
+        { "command": "sift.searchInFolder", "when": "explorerResourceIsFolder", "group": "4_search@10" }
+      ],
+      "view/title": [
+        { "command": "sift.stop", "when": "view == sift.results && sift.running", "group": "navigation@1" },
+        { "command": "sift.previousMatch", "when": "view == sift.results", "group": "navigation@2" },
+        { "command": "sift.nextMatch", "when": "view == sift.results", "group": "navigation@3" },
+        { "command": "sift.clear", "when": "view == sift.results", "group": "navigation@4" },
+        { "command": "sift.collapseAll", "when": "view == sift.results", "group": "navigation@5" }
+      ],
+      "view/item/context": [
+        { "command": "sift.copyPath", "when": "view == sift.results && viewItem == siftFile", "group": "1_copy" }
+      ]
+    },
+    "configuration": {
+      "title": "Sift",
+      "properties": {
+        "sift.enginePath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `sift-engine` executable. Leave empty to use the engine bundled with the extension, or `sift-engine` on your `PATH`."
+        },
+        "sift.useIndex": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Keep an index of the searched folder so repeat searches are fast. When off, searches read files from disk."
+        },
+        "sift.indexOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "Start indexing the first workspace folder in the background when VS Code opens."
+        },
+        "sift.include": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Default for the Files filter when it is left empty: file extensions or names, separated by spaces or commas (`*` = every text file). Empty uses the built-in source file list."
+        },
+        "sift.skip": {
+          "type": ["string", "null"],
+          "default": null,
+          "markdownDescription": "Default for the Skip folders filter when it is left empty: folder names never entered, separated by spaces or commas. `null` (the default) uses the built-in list; an empty string skips nothing."
+        },
+        "sift.maxFiles": {
+          "type": "integer",
+          "default": 2000,
+          "minimum": 1,
+          "description": "Most matching files kept in the results tree. Further matches are still counted."
+        },
+        "sift.maxPerFile": {
+          "type": "integer",
+          "default": 1000,
+          "minimum": 1,
+          "description": "Most matching lines listed for one file."
+        },
+        "sift.maxTotal": {
+          "type": "integer",
+          "default": 50000,
+          "minimum": 1,
+          "description": "Most matching lines listed for one search."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "bundle": "node esbuild.js",
+    "compile": "tsc --noEmit && node esbuild.js",
+    "package": "vsce package",
+    "test": "node --test test/engine.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "~1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0"
+  }
+}

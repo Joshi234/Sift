@@ -165,7 +165,7 @@ jobs:
             if [ "$target" = win32-x64 ]; then exe=sift-engine.exe; else exe=sift-engine; fi
             cp "$GITHUB_WORKSPACE/engines/engine-$target/$exe" "bin/$exe"
             chmod +x "bin/$exe"
-            npx vsce package --target "$target" --out "$OUT/Sift-VSCode-$target-$VERSION.vsix"
+            npx vsce package --skip-license --target "$target" --out "$OUT/Sift-VSCode-$target-$VERSION.vsix"
           done
           ls -l "$OUT"
       - name: Upload VSIX files
