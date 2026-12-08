@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.VisualStudio.Shell;
@@ -24,9 +25,47 @@ namespace Sift.VisualStudio.ToolWindows
         private string _lastOpenedRoot;
         private string _workspaceRoot;
 
+        /// <summary>
+        /// The result row templates, built in code. XAML that names a type from this assembly makes
+        /// WPF compile a temporary copy of the project (*_wpftmp.csproj), and that copy does not get
+        /// the NuGet build props (VSToolsPath from Microsoft.VSSDK.BuildTools), so the build fails.
+        /// </summary>
+        private static void AddResultTemplates(ResourceDictionary resources)
+        {
+            var name = new FrameworkElementFactory(typeof(TextBlock));
+            name.SetBinding(TextBlock.TextProperty, new Binding("RelativePath"));
+            name.SetBinding(FrameworkElement.ToolTipProperty, new Binding("FullPath"));
+            name.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
+
+            var count = new FrameworkElementFactory(typeof(TextBlock));
+            count.SetBinding(TextBlock.TextProperty, new Binding("CountText") { StringFormat = " ({0})" });
+            count.SetValue(FrameworkElement.MarginProperty, new Thickness(4, 0, 0, 0));
+            count.SetResourceReference(TextBlock.ForegroundProperty, VsBrushes.GrayTextKey);
+
+            var panel = new FrameworkElementFactory(typeof(StackPanel));
+            panel.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+            panel.AppendChild(name);
+            panel.AppendChild(count);
+
+            var file = new HierarchicalDataTemplate(typeof(FileNode))
+            {
+                ItemsSource = new Binding("Lines"),
+                VisualTree = panel,
+            };
+            file.Seal();
+            resources.Add(new DataTemplateKey(typeof(FileNode)), file);
+
+            var text = new FrameworkElementFactory(typeof(HighlightTextBlock));
+            text.SetBinding(HighlightTextBlock.NodeProperty, new Binding());
+            var line = new DataTemplate(typeof(LineNode)) { VisualTree = text };
+            line.Seal();
+            resources.Add(new DataTemplateKey(typeof(LineNode)), line);
+        }
+
         public SiftToolControl()
         {
             InitializeComponent();
+            AddResultTemplates(ResultsTree.Resources);
             ResultsTree.ItemsSource = _model.Files;
 
             SiftPackage package = SiftPackage.Instance;
