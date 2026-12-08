@@ -1,0 +1,6 @@
+# Local copy of the engine; CI places it before building.
+src/Sift.VisualStudio/Engine/sift-engine.exe
+bin/
+obj/
+.vs/
+*.user

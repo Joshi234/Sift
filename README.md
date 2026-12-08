@@ -66,6 +66,20 @@ In this order: the `engine_path` entry in `settings.json`, the `SIFT_ENGINE` env
 
 </details>
 
+**Editor extensions.** Each release also has Sift for your editor, with the engine bundled, so nothing else
+needs to be installed:
+
+* **VS Code** (and Cursor, VSCodium): `Sift-VSCode-<platform>-<version>.vsix` for `win32-x64`, `linux-x64` and
+  `darwin-arm64`. Install with *Extensions → … → Install from VSIX* or
+  `code --install-extension Sift-VSCode-win32-x64-<version>.vsix`. Sift appears in the activity bar;
+  **Ctrl+Alt+F** (**Cmd+Alt+F**) searches, and folders get **Search with Sift** in the Explorer.
+  See `extensions/vscode/README.md`.
+* **Visual Studio 2022** and later: `Sift-VisualStudio-<version>.vsix`. Double-click it to install. Open it from
+  *View → Other Windows → Sift Search*, *Tools → Sift Search*, **Ctrl+Shift+Alt+F**, or **Search with Sift** in
+  Solution Explorer. See `extensions/visualstudio/README.md`.
+
+Both keep one `sift-engine serve` process running, so the folder's index stays warm between searches.
+
 ## Using it
 
 Type a folder in the **In** box and the text in the query box, then press Enter or click **Search**. Sift does
@@ -337,10 +351,14 @@ rust/
   crates/sift-cli/     sift-engine binary: search, index, serve
     tests/             command-line tests
 docs/                  DESIGN.md, INDEX_FORMAT.md, ARCHITECTURE.md, PROTOCOL.md, TESTING.md
+extensions/
+  vscode/              VS Code extension (TypeScript), drives sift-engine serve
+  visualstudio/        Visual Studio extension (C#, VSSDK), drives sift-engine serve
 installer/             NSIS installer script and wizard images
 assets/                icon and version information for the executable
 tools/                 make_nsis_filelist.ps1 (lists the installer's files)
-.github/workflows/     tests.yml (every push and pull request), build.yml (manual build and release)
+.github/workflows/     tests.yml (every push and pull request), build.yml (manual build and release,
+                       including both editor extensions)
 ```
 
 </details>
